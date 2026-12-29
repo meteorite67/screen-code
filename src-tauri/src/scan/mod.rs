@@ -148,6 +148,9 @@ pub fn find_all(image: &RgbaImage) -> Vec<Code> {
 /// No new look is started after this long, so that a click is always answered
 /// soon, even on a slow computer.
 const TIME_LIMIT: Duration = Duration::from_secs(4);
+/// The same for the text at a barcode. Computers without a fast graphics chip
+/// need seconds for it, and then it is often the only thing that can be read.
+const TEXT_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// How many looks come before reading the printed number.
 const TEXT_AFTER: usize = 22;
@@ -225,10 +228,11 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
                             // On a thread of its own, as nothing should wait for it
                             // once the code is read or the time is up.
                             let sheet = area.upright(*far).clone();
+                            let limit = if sheet.bars().is_some() { TEXT_TIME_LIMIT } else { TIME_LIMIT };
                             let (send, receive) = mpsc::channel();
                             let finished = done.clone();
                             std::thread::spawn(move || send.send(read_printed(&sheet, &finished)));
-                            while !done.load(Ordering::Relaxed) && start.elapsed() < TIME_LIMIT {
+                            while !done.load(Ordering::Relaxed) && start.elapsed() < limit {
                                 if let Ok(printed) = receive.recv_timeout(Duration::from_millis(10)) {
                                     tally.lock().unwrap().add_printed(printed);
                                     break;
@@ -295,13 +299,28 @@ pub fn prepare() {
 }
 
 /// Reads the number printed at a barcode that stands upright, or upside down.
+/// The quick looks come first, as each can take half a second on a slow computer.
 fn read_printed(sheet: &Sheet, done: &AtomicBool) -> Printed {
-    let mut printed = printed::read(sheet, text::read);
-    if printed.whole.is_empty() && !done.load(Ordering::Relaxed) {
-        let upside_down = printed::read(&sheet.turned(180.0), text::read);
-        printed.add(upside_down);
+    let ways = [sheet, &sheet.turned(180.0)];
+    let mut all = Printed::default();
+    let mut strips = Vec::new();
+    for sheet in ways {
+        if done.load(Ordering::Relaxed) {
+            return all;
+        }
+        let printed = printed::read_strip(sheet, text::read);
+        if !printed.whole.is_empty() {
+            return printed;
+        }
+        strips.push(printed);
     }
-    printed
+    for (sheet, mut printed) in ways.into_iter().zip(strips) {
+        if all.whole.is_empty() && !done.load(Ordering::Relaxed) {
+            printed::read_all(sheet, &mut printed, text::read);
+        }
+        all.add(printed);
+    }
+    all
 }
 
 fn read(sheet: &Sheet, limit: Binarizer) -> Vec<Code> {

@@ -95,30 +95,33 @@ pub struct Part {
     bottom: f32,
 }
 
-/// Reads the number of the barcode at the click, using the system's reader.
-pub fn read(sheet: &Sheet, text: impl Fn(&GrayImage) -> Vec<Line>) -> Printed {
-    // Only where the number should be, at a size that suits the reader. Windows
-    // finds little in a full picture, and Apple's reader finds other numbers.
+/// Reads the number of the barcode at the click, using the system's reader. Looks
+/// only where the number should be, at a size that suits the reader. Windows
+/// finds little in a full picture, and Apple's reader finds other numbers.
+pub fn read_strip(sheet: &Sheet, text: impl Fn(&GrayImage) -> Vec<Line>) -> Printed {
     let mut printed = Printed::default();
-    if let Some(bars) = sheet.bars() {
-        let width = bars.right - bars.left;
-        let place = Place {
-            left: bars.left - width * 0.25,
-            right: bars.right + width * 0.25,
-            // With a little of the bars, as the text may reach up into them.
-            top: bars.bottom - width * 0.08,
-            bottom: bars.bottom + width * 0.25,
-        };
-        // The digits of a product number are a thirteenth of its width tall.
-        for digits in [40.0, 64.0] {
-            if printed.whole.is_empty() {
-                printed.add(read_place(sheet, &place, digits * 13.0 / width, &text));
-            }
+    let Some(bars) = sheet.bars() else { return printed };
+    let width = bars.right - bars.left;
+    let place = Place {
+        left: bars.left - width * 0.25,
+        right: bars.right + width * 0.25,
+        // With a little of the bars, as the text may reach up into them.
+        top: bars.bottom - width * 0.08,
+        bottom: bars.bottom + width * 0.25,
+    };
+    // The digits of a product number are a thirteenth of its width tall.
+    for digits in [40.0, 64.0] {
+        if printed.whole.is_empty() {
+            printed.add(read_place(sheet, &place, digits * 13.0 / width, &text));
         }
     }
-    if printed.whole.is_empty() {
-        printed.add(find(sheet, &text(&sheet.gray)));
-    }
+    printed
+}
+
+/// Looks for the number in the whole picture, for when the strip did not show it.
+/// `printed` is what the strip did show.
+pub fn read_all(sheet: &Sheet, printed: &mut Printed, text: impl Fn(&GrayImage) -> Vec<Line>) {
+    printed.add(find(sheet, &text(&sheet.gray)));
     // A digit standing on its own is easily overlooked in a full picture, but
     // not in one of just that line.
     if let (true, Some(part)) = (printed.whole.is_empty(), printed.parts.first()) {
@@ -131,7 +134,6 @@ pub fn read(sheet: &Sheet, text: impl Fn(&GrayImage) -> Vec<Line>) -> Printed {
         };
         printed.add(read_place(sheet, &place, (80.0 / height).max(1.0), &text));
     }
-    printed
 }
 
 /// Part of a sheet.
