@@ -40,7 +40,14 @@ Codes in photos are often tilted, curved, blurred, scratched, or lost in shadow 
 
 A blurred barcode can look like a different valid number, so a barcode is only copied when several of those ways agree. If they do not, you are asked to try again rather than given a guess.
 
-On 569 difficult photos that were not used to tune it, shown at the size a photo viewer would use, it read 87% on a Mac and 83% on Windows, with no wrong answers. Macs do better because Apple's own code reader helps out there; the biggest difference is in badly damaged and strongly curved QR codes. The photos came from public test collections, including [BoofCV's](https://boofcv.org/index.php?title=Performance:QrCode), and are not part of this repository.
+When the bars cannot be read, Screen Code reads the number printed below them, using the text reader built into macOS or Windows:
+
+- **Product numbers** (EAN, UPC) have a check digit, so a misread number is noticed and not copied. The note says "from the printed number".
+- **Other labels**, such as serial numbers, have no such check. The text is still copied, but the note asks you to check it.
+
+QR codes on bottles and crumpled paper are bent back into shape by trying many slight bends until the code's own error correction says it is right.
+
+On 569 difficult photos that were not used to tune it, shown at the size a photo viewer would use, it read 92% on a Mac and at least 86% on Windows, which gets less help from its system. Of the 523 codes read on a Mac, 455 could be compared with a known answer or with Apple's reader on the full-size photo, and all of those were right. The photos came from public test collections, including [BoofCV's](https://boofcv.org/index.php?title=Performance:QrCode), and are not part of this repository.
 
 If a code is not read, zoom in on the photo so the code is larger, keep all of it on the screen, and try again.
 

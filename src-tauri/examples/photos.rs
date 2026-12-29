@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use image::{imageops, Rgba, RgbaImage};
-use screen_code::scan::read_at;
+use screen_code::scan::{read_at, Source};
 
 const SCREEN: (u32, u32) = (3024, 1964);
 const VIEWER: (f64, f64) = (2000.0, 1500.0);
@@ -24,6 +24,8 @@ struct Score {
     right: usize,
     /// Of those, read from the printed number.
     printed: usize,
+    /// Of those, where the right answer is not known.
+    unchecked: usize,
     wrong: usize,
     times: Vec<Duration>,
 }
@@ -36,6 +38,7 @@ fn main() {
     let zoom: f64 = args.iter().find_map(|a| a.strip_prefix("--zoom=")).map_or(1.0, |z| z.parse().expect("zoom"));
     // One photo at a time gives true timings; more at once is quicker.
     let at_once: usize = args.iter().find_map(|a| a.strip_prefix("--at-once=")).map_or(1, |n| n.parse().expect("at-once"));
+    let show_read = args.iter().any(|a| a == "--read");
     let show_missed = args.iter().any(|a| a == "--missed");
     let rows: Vec<Vec<&str>> = list.lines().map(|line| line.split('\t').collect()).collect();
     let (next, scores) = (AtomicUsize::new(0), Mutex::new(BTreeMap::<String, Score>::new()));
@@ -60,10 +63,14 @@ fn main() {
                     let score = scores.entry(group.into()).or_default();
                     score.total += 1;
                     score.times.push(took);
+                    if let (true, Some(code)) = (show_read, &found) {
+                        println!("read\t{path}\t{}\t{}\t{}\t{}", row[2], row[3], code.format, code.text.split_whitespace().collect::<Vec<_>>().join(" "));
+                    }
                     match found {
                         Some(code) if expected.is_empty() || same(&code.text, expected) => {
                             score.right += 1;
-                            score.printed += code.printed as usize;
+                            score.unchecked += expected.is_empty() as usize;
+                            score.printed += (code.source != Source::Code) as usize;
                         }
                         Some(code) => {
                             score.wrong += 1;
@@ -77,7 +84,7 @@ fn main() {
         }
     });
 
-    println!("{:<18}{:>7}{:>7}{:>9}{:>7}{:>8}{:>9}{:>9}", "group", "photos", "read", "by text", "wrong", "read %", "typical", "slowest");
+    println!("{:<18}{:>7}{:>7}{:>9}{:>11}{:>7}{:>8}{:>9}{:>9}", "group", "photos", "read", "by text", "unchecked", "wrong", "read %", "typical", "slowest");
     let mut all = Score::default();
     for (group, mut score) in scores.into_inner().unwrap() {
         line(&group, &mut score);
@@ -85,6 +92,7 @@ fn main() {
         all.right += score.right;
         all.wrong += score.wrong;
         all.printed += score.printed;
+        all.unchecked += score.unchecked;
         all.times.append(&mut score.times);
     }
     line("ALL", &mut all);
@@ -93,10 +101,11 @@ fn main() {
 fn line(name: &str, s: &mut Score) {
     s.times.sort();
     println!(
-        "{name:<18}{:>7}{:>7}{:>9}{:>7}{:>7.1}%{:>6} ms{:>6} ms",
+        "{name:<18}{:>7}{:>7}{:>9}{:>11}{:>7}{:>7.1}%{:>6} ms{:>6} ms",
         s.total,
         s.right,
         s.printed,
+        s.unchecked,
         s.wrong,
         100.0 * s.right as f64 / s.total as f64,
         s.times[s.times.len() / 2].as_millis(),
@@ -107,7 +116,7 @@ fn line(name: &str, s: &mut Score) {
 /// Unknown digits and spacing differ between answer lists, so compare loosely:
 /// an EAN-13 starting with 0 and its UPC-A are the same number.
 fn same(a: &str, b: &str) -> bool {
-    let clean = |s: &str| s.trim().trim_start_matches('0').to_owned();
+    let clean = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").trim_start_matches('0').to_owned();
     clean(a) == clean(b)
 }
 

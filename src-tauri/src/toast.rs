@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use crate::scan::Code;
+use crate::scan::{Code, Source};
 use crate::screens::{self, Screen};
 use crate::platform;
 
@@ -14,6 +14,8 @@ const LABEL: &str = "toast";
 const WIDTH: f64 = 360.0;
 const HEIGHT: f64 = 84.0;
 const VISIBLE_FOR: Duration = Duration::from_millis(2200);
+/// Longer when there is something to check.
+const CHECK_VISIBLE_FOR: Duration = Duration::from_millis(5000);
 
 /// Counts notes, so an old timer cannot hide a newer one.
 static LATEST: AtomicU32 = AtomicU32::new(0);
@@ -22,8 +24,7 @@ static LATEST: AtomicU32 = AtomicU32::new(0);
 struct Note<'a> {
     text: String,
     format: &'a str,
-    /// Read from the number printed by the barcode, not from its bars.
-    printed: bool,
+    source: Source,
     copied: bool,
 }
 
@@ -68,7 +69,7 @@ pub fn show(app: &AppHandle, screen: &Screen, spot: (f64, f64), code: &Code, cop
         screens::place(&window, x, y, width, height)?;
         // The page only has room for the start of a long text.
         let text = code.text.chars().take(200).collect();
-        window.emit_to(LABEL, "note", Note { text, format: &code.format, printed: code.printed, copied })?;
+        window.emit_to(LABEL, "note", Note { text, format: &code.format, source: code.source, copied })?;
         window.show()
     });
     if let Err(error) = result {
@@ -78,8 +79,9 @@ pub fn show(app: &AppHandle, screen: &Screen, spot: (f64, f64), code: &Code, cop
 
     let mine = LATEST.fetch_add(1, Ordering::SeqCst) + 1;
     let app = app.clone();
+    let time = if code.source == Source::PrintedText { CHECK_VISIBLE_FOR } else { VISIBLE_FOR };
     std::thread::spawn(move || {
-        std::thread::sleep(VISIBLE_FOR);
+        std::thread::sleep(time);
         if LATEST.load(Ordering::SeqCst) == mine {
             hide(&app);
         }

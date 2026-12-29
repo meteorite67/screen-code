@@ -69,7 +69,9 @@ $box = New-Object Windows.Forms.PictureBox
 $box.Dock = "Fill"; $box.SizeMode = "StretchImage"; $box.Image = $image
 $form.Controls.Add($box); $form.Show(); $form.Activate(); Pause 700
 # Windows only lets a program take the front after a real click on it.
-Click ($form.Left + 300) ($form.Top + 14); Pause 400
+for ($try = 0; $try -lt 5 -and (FrontProcess) -ne $PID; $try++) {
+    Click ($form.Left + 300) ($form.Top + 14); Pause 400
+}
 Check ((FrontProcess) -eq $PID) "the test window is in front"
 
 $spots = @(

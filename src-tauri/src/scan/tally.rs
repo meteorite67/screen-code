@@ -6,7 +6,7 @@
 //! do not, so for those several views have to agree.
 
 use super::printed::{fits, Part, Printed};
-use super::{Code, Point};
+use super::{Code, Point, Source};
 
 /// Votes needed, and how many times more than the next best, to stop looking.
 const CLEAR: (u32, u32) = (5, 3);
@@ -25,11 +25,13 @@ pub struct Tally {
     votes: Vec<(Code, u32)>,
     /// Printed digits that are not a complete number.
     parts: Vec<Part>,
+    /// Printed text that nothing proves right.
+    texts: Vec<Code>,
 }
 
 impl Tally {
     pub fn new(click: Point) -> Self {
-        Self { click, certain: None, spare: None, votes: Vec::new(), parts: Vec::new() }
+        Self { click, certain: None, spare: None, votes: Vec::new(), parts: Vec::new(), texts: Vec::new() }
     }
 
     /// Adds what one view read. Only codes at the click count.
@@ -55,6 +57,7 @@ impl Tally {
             self.vote(Some(code), ENOUGH.0);
         }
         self.parts.extend(printed.parts);
+        self.texts.extend(printed.texts);
     }
 
     /// The nearest code of each kind that is close enough to be the one meant.
@@ -73,7 +76,7 @@ impl Tally {
             Some((other, votes)) => {
                 *votes += weight;
                 // The bars themselves are the better source to name.
-                if other.printed {
+                if other.source != Source::Code {
                     *other = code;
                 }
             }
@@ -87,25 +90,42 @@ impl Tally {
             || self.winner(CLEAR).is_some()
     }
 
+    /// Whether there is an answer from a code itself, not just from text.
+    pub fn has_code(&self) -> bool {
+        self.answer().is_some_and(|code| code.source == Source::Code)
+    }
+
     pub fn answer(&self) -> Option<Code> {
         let bars = self.winner(ENOUGH);
         let certain = self.certain.as_ref().or(self.spare.as_ref());
         match (certain, bars) {
             // A label can hold both; take the one that was clicked.
             (Some(a), Some(b)) if b.distance(self.click) < a.distance(self.click) => Some(b.clone()),
-            (certain, bars) => certain.or(bars).cloned(),
+            (certain, bars) => certain.or(bars).or(self.agreed_text()).cloned(),
         }
+    }
+
+    /// The printed text, if every look at it saw the same.
+    fn agreed_text(&self) -> Option<&Code> {
+        let first = self.texts.first()?;
+        self.texts.iter().all(|other| same_text(&other.text, &first.text)).then_some(first)
     }
 
     fn winner(&self, (least, times): (u32, u32)) -> Option<&Code> {
         let votes = |(code, votes): &(Code, u32)| {
-            let confirmed = self.parts.iter().any(|part| fits(&code.text, &part.digits));
+            let confirmed = self.parts.iter().any(|part| fits(&code.text, &part.digits))
+                || self.texts.iter().any(|text| same_text(&code.text, &text.text));
             votes + if confirmed { PART } else { 0 }
         };
         let best = self.votes.iter().max_by_key(|entry| votes(entry))?;
         let next = self.votes.iter().filter(|other| other.0.text != best.0.text).map(votes).max();
         (votes(best) >= least && votes(best) >= times * next.unwrap_or(0)).then_some(&best.0)
     }
+}
+
+/// Spaces are often printed only to make a number easier to read.
+fn same_text(a: &str, b: &str) -> bool {
+    a.chars().filter(|c| *c != ' ').eq(b.chars().filter(|c| *c != ' '))
 }
 
 fn nearer(place: &mut Option<Code>, code: Option<Code>, click: Point) {
@@ -127,7 +147,7 @@ mod tests {
             text: text.into(),
             format: format.into(),
             corners: [p(left, 0.0), p(left + 100.0, 0.0), p(left + 100.0, 100.0), p(left, 100.0)],
-            printed: false,
+            source: Source::Code,
         }
     }
 

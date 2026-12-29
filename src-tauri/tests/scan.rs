@@ -1,7 +1,7 @@
 //! Draws real codes onto pretend screens and checks that a click reads them.
 
 use image::{imageops, GrayImage, Luma, Rgba, RgbaImage};
-use screen_code::scan::{find_all, prepare, read_at};
+use screen_code::scan::{find_all, prepare, read_at, Source};
 use zxingcpp::BarcodeFormat as F;
 
 const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
@@ -267,11 +267,27 @@ fn label(text: &str) -> GrayImage {
     GrayImage::from_raw(picture.width() as u32, picture.height() as u32, picture.data()).unwrap()
 }
 
+/// A label with text that has no check digit. `shown` is what is still legible.
+fn plain_label(text: &str, shown: std::ops::Range<f32>) -> GrayImage {
+    let options = zxingcpp::write().scale(4).add_quiet_zones(true).add_hrt(true);
+    let picture = zxingcpp::create(F::Code128).from_str(text).and_then(|code| code.to_image_with(&options)).unwrap();
+    let mut label = GrayImage::from_raw(picture.width() as u32, picture.height() as u32, picture.data()).unwrap();
+    let (width, height) = label.dimensions();
+    for y in height * 22 / 25..height {
+        for x in 0..width {
+            if !shown.contains(&(x as f32 / width as f32)) {
+                label.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+    label
+}
+
 /// Makes the bars of a label unreadable, but leaves its number alone.
-fn ruin_bars(label: &mut GrayImage) {
-    // The number starts at about 87% of the height.
-    let bars = label.height() * 43 / 50;
-    let smudged = imageops::blur(label, 11.0);
+fn ruin_bars(label: &mut GrayImage, blur: f32) {
+    // The number starts at about 88% of the height.
+    let bars = label.height() * 22 / 25;
+    let smudged = imageops::blur(label, blur);
     for y in 0..bars {
         for x in 0..label.width() {
             label.put_pixel(x, y, *smudged.get_pixel(x, y));
@@ -283,11 +299,11 @@ fn ruin_bars(label: &mut GrayImage) {
 fn reads_the_printed_number_when_the_bars_are_ruined() {
     prepare();
     let mut ruined = label("4006381333931");
-    ruin_bars(&mut ruined);
+    ruin_bars(&mut ruined, 11.0);
     let mut s = screen();
     let (x, y) = paste(&mut s, &ruined, 300, 200);
     let code = read_at(&s, x, y).expect("the printed number");
-    assert_eq!((code.text.as_str(), code.printed), ("4006381333931", true));
+    assert_eq!((code.text.as_str(), code.source), ("4006381333931", Source::PrintedNumber));
 
     let mut s = screen();
     let (x, y) = paste(&mut s, &imageops::rotate180(&ruined), 300, 200);
@@ -295,13 +311,29 @@ fn reads_the_printed_number_when_the_bars_are_ruined() {
 }
 
 #[test]
+fn printed_text_without_a_check_digit_is_marked_as_such() {
+    prepare();
+    let read = |mut label: GrayImage| {
+        ruin_bars(&mut label, 5.0);
+        let mut s = screen();
+        let (x, y) = paste(&mut s, &label, 300, 200);
+        read_at(&s, x, y)
+    };
+    let code = read(plain_label("SN-204817", 0.0..1.0)).expect("the text");
+    assert_eq!((code.text.as_str(), code.source), ("SN-204817", Source::PrintedText));
+    // With half of it gone, nobody could tell that something is missing.
+    assert_eq!(read(plain_label("SN-204817", 0.0..0.5)), None);
+    assert_eq!(read(plain_label("SN-204817", 0.5..1.0)), None);
+}
+
+#[test]
 fn a_printed_number_belongs_only_to_its_own_bars() {
     prepare();
     // Two labels, one above the other. The top one has lost its number too.
     let mut top = label("4006381333931");
-    ruin_bars(&mut top);
+    ruin_bars(&mut top, 11.0);
     let height = top.height();
-    for y in height * 43 / 50..height {
+    for y in height * 22 / 25..height {
         for x in 0..top.width() {
             top.put_pixel(x, y, Luma([255]));
         }
@@ -317,6 +349,26 @@ fn a_printed_number_belongs_only_to_its_own_bars() {
     let click = paste(&mut s, &qr, 320, 100);
     paste(&mut s, &label("9780201379624"), 300, 100 + qr.height());
     assert_eq!(read_at(&s, click.0, click.1), None);
+}
+
+/// Bends a picture as if it were stuck on a bottle: level lines sag in the middle.
+fn sagging(code: &GrayImage, depth: f32) -> GrayImage {
+    let (width, height) = code.dimensions();
+    GrayImage::from_fn(width, height + depth as u32, |x, y| {
+        let from_middle = (x as f32 / width as f32) * 2.0 - 1.0;
+        let y = y as f32 - depth * (1.0 - from_middle * from_middle);
+        if y < 0.0 || y >= height as f32 { Luma([255]) } else { *code.get_pixel(x, y as u32) }
+    })
+}
+
+#[test]
+fn reads_a_qr_code_around_a_bottle() {
+    for depth in [20.0, 28.0, 36.0] {
+        let mut s = screen();
+        let (x, y) = paste(&mut s, &sagging(&draw(F::QRCode, "https://example.com/bottle", 8), depth), 200, 150);
+        let text = read_at(&s, x, y).map(|code| code.text);
+        assert_eq!(text.as_deref(), Some("https://example.com/bottle"), "sagging {depth}");
+    }
 }
 
 /// Copying a wrong number is worse than copying nothing.

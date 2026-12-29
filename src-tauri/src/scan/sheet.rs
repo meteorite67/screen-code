@@ -17,6 +17,14 @@ pub struct Sheet {
     to_screen: [f32; 6],
 }
 
+/// Where a barcode's bars begin and end.
+#[derive(Debug, Clone, Copy)]
+pub struct Bars {
+    pub left: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 impl Sheet {
     /// The part of the screen within `reach` pixels of the click.
     pub fn around(screen: &RgbaImage, click: Point, reach: u32) -> Self {
@@ -38,6 +46,14 @@ impl Sheet {
     pub fn on_screen(&self, p: Point) -> Point {
         let m = &self.to_screen;
         Point { x: m[0] * p.x + m[1] * p.y + m[2], y: m[3] * p.x + m[4] * p.y + m[5] }
+    }
+
+    /// The opposite of `on_screen`.
+    pub fn on_sheet(&self, p: Point) -> Point {
+        let m = &self.to_screen;
+        let (x, y) = (p.x - m[2], p.y - m[5]);
+        let size = m[0] * m[4] - m[1] * m[3];
+        Point { x: (m[4] * x - m[1] * y) / size, y: (m[0] * y - m[3] * x) / size }
     }
 
     /// Where the user clicked, in this picture.
@@ -138,18 +154,54 @@ impl Sheet {
             ((bottom + space).min(self.focus.y) as usize, click)
         };
 
-        // How much the brightness changes across the bars, a few rows at a time.
-        let change = |y: usize| -> f32 {
-            let rows = y.saturating_sub(2)..(y + 3).min(height);
-            let mut sums = vec![0f32; to - from];
-            for row in rows {
-                let row = &self.gray.as_raw()[row * width + from..row * width + to];
-                sums.iter_mut().zip(row).for_each(|(sum, v)| *sum += *v as f32);
-            }
-            sums.windows(3).map(|w| (w[2] - w[0]).abs()).sum()
-        };
+        let change = |y: usize| -> f32 { self.change_across(y, from, to).iter().sum() };
         let here = change(click);
         here > 0.0 && (first..=last.min(height - 1)).step_by(3).all(|y| change(y) > here * 0.35)
+    }
+
+    /// Where the upright bars at the click begin and end, if they can be made out.
+    pub fn bars(&self) -> Option<Bars> {
+        let (width, height) = (self.gray.width() as usize, self.gray.height() as usize);
+        let (x, y) = ((self.focus.x as usize).min(width - 1), (self.focus.y as usize).min(height - 1));
+        let change = self.change_across(y, 0, width);
+
+        // How far the changes go on, if blanks up to `gap` wide are part of the bars.
+        let reach = |gap: usize| {
+            let near = &change[x.saturating_sub(gap * 2)..(x + gap * 2).min(change.len())];
+            let enough = near.iter().copied().fold(0.0, f32::max) * 0.2;
+            let walk = |columns: &mut dyn Iterator<Item = usize>| {
+                let mut edge = x;
+                for column in columns {
+                    if change[column] > enough {
+                        edge = column;
+                    } else if column.abs_diff(edge) > gap {
+                        break;
+                    }
+                }
+                edge
+            };
+            (walk(&mut (0..x.min(change.len())).rev()), walk(&mut (x..change.len())))
+        };
+        // No blank within a barcode is wider than a twentieth of it, while the
+        // blank around it always is.
+        let gaps = (0..22).map(|step| (4.0 * 1.15f32.powi(step)) as usize);
+        let (left, right) = gaps.map(|gap| (gap, reach(gap))).rfind(|(gap, (l, r))| r - l >= gap * 20)?.1;
+
+        let here: f32 = self.change_across(y, left, right).iter().sum();
+        let goes_on = |y: &usize| self.change_across(*y, left, right).iter().sum::<f32>() > here * 0.5;
+        let bottom = (y..height).step_by(2).take_while(goes_on).last().unwrap_or(y);
+        Some(Bars { left: left as f32, right: right as f32, bottom: bottom as f32 })
+    }
+
+    /// How much the brightness changes from left to right, over a few rows.
+    fn change_across(&self, y: usize, from: usize, to: usize) -> Vec<f32> {
+        let width = self.gray.width() as usize;
+        let mut sums = vec![0f32; to - from];
+        for row in y.saturating_sub(2)..(y + 3).min(self.gray.height() as usize) {
+            let row = &self.gray.as_raw()[row * width + from..row * width + to];
+            sums.iter_mut().zip(row).for_each(|(sum, v)| *sum += *v as f32);
+        }
+        sums.windows(3).map(|w| (w[2] - w[0]).abs()).collect()
     }
 
     /// The part between these edges, enlarged, for a closer look at some text.

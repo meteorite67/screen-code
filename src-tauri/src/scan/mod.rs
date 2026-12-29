@@ -3,6 +3,7 @@
 //! This module knows nothing about windows, shortcuts or the clipboard, so it
 //! can be tested with plain images.
 
+mod bent;
 mod printed;
 mod sheet;
 mod tally;
@@ -57,14 +58,27 @@ pub struct Point {
     pub y: f32,
 }
 
+/// Where the text of a code came from.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub enum Source {
+    /// The code itself.
+    Code,
+    /// The number printed by the bars, proved right by its check digit.
+    PrintedNumber,
+    /// Text printed by the bars. Nothing proves it right, so ask to check it.
+    PrintedText,
+}
+
+/// Clockwise from the code's own top left.
+pub type Corners = [Point; 4];
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Code {
     pub text: String,
     pub format: String,
-    /// Corners in image pixels, clockwise from the code's own top left.
-    pub corners: [Point; 4],
-    /// Read from the number printed beside the bars, not from the bars.
-    pub printed: bool,
+    /// In image pixels.
+    pub corners: Corners,
+    pub source: Source,
 }
 
 impl Code {
@@ -92,9 +106,10 @@ impl Code {
     }
 
     /// Whether the format has strong error correction, so that anything read
-    /// from it is right. That is every 2D format.
+    /// from it is right. That is every 2D format but the tiny kinds of QR code,
+    /// which poor photos of ordinary ones were misread as.
     fn proves_itself(&self) -> bool {
-        ["QR", "Data Matrix", "Aztec", "PDF417", "MaxiCode"].iter().any(|name| self.format.contains(name))
+        !["Micro QR", "rMQR"].iter().any(|name| self.format.contains(name)) && ["QR", "Data Matrix", "Aztec", "PDF417", "MaxiCode"].iter().any(|name| self.format.contains(name))
     }
 
     fn middle(&self) -> Point {
@@ -136,6 +151,10 @@ const TIME_LIMIT: Duration = Duration::from_secs(4);
 /// How many looks come before reading the printed number.
 const TEXT_AFTER: usize = 22;
 
+/// How many QR codes that make no sense are looked into. Most are the same code
+/// with its corners placed a little differently.
+const BENT_PLACES: usize = 6;
+
 /// One piece of work in the search for a clicked code.
 enum Look {
     Ours(&'static View),
@@ -155,6 +174,7 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     let click = Point { x: x as f32, y: y as f32 };
     let area = Area::new(image, click);
     let tally = Mutex::new(Tally::new(click));
+    let bent = Mutex::new(Vec::new());
 
     let mut looks: Vec<Look> = [
         #[cfg(target_os = "macos")]
@@ -184,8 +204,9 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
                     match look {
                         Look::Ours(view) => {
                             let (sheet, limit) = area.look(view);
-                            let codes = read(&sheet, limit);
+                            let (codes, unclear) = read_and_note(&sheet, limit);
                             tally.lock().unwrap().add(codes);
+                            bent.lock().unwrap().extend(unclear);
                         }
                         Look::Text { far } => {
                             // On a thread of its own, as nothing should wait for it
@@ -219,8 +240,30 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
             });
         }
     });
-    let tally = tally.into_inner().unwrap();
+    let mut tally = tally.into_inner().unwrap();
+    if !tally.has_code() {
+        let places = bent_places(bent.into_inner().unwrap(), click);
+        let deadline = start + TIME_LIMIT;
+        let code = places.iter().find_map(|corners| bent::read(area.showing(corners), *corners, deadline));
+        tally.add(Vec::from_iter(code));
+    }
     tally.answer()
+}
+
+/// Which of the QR codes that make no sense may be the clicked one, each once.
+fn bent_places(all: Vec<Corners>, click: Point) -> Vec<Corners> {
+    let mut places: Vec<(Corners, f32)> = Vec::new();
+    for corners in all {
+        let shape = Code { text: String::new(), format: String::new(), corners, source: Source::Code };
+        let size = shape.size();
+        let known = places.iter().any(|(other, _)| (0..4).all(|i| length(other[i], corners[i]) < size * 0.04));
+        if size >= 40.0 && !known && inside(&corners, click) {
+            places.push((corners, length(shape.middle(), click) / size));
+        }
+    }
+    // People click near the middle.
+    places.sort_by(|a, b| a.1.total_cmp(&b.1));
+    places.into_iter().map(|(corners, _)| corners).take(BENT_PLACES).collect()
 }
 
 /// Gets the system's text reader going, which can take long the first time.
@@ -241,19 +284,23 @@ fn read_printed(sheet: &Sheet, done: &AtomicBool) -> Printed {
     let mut printed = printed::read(sheet, text::read);
     if printed.whole.is_empty() && !done.load(Ordering::Relaxed) {
         let upside_down = printed::read(&sheet.turned(180.0), text::read);
-        printed.whole.extend(upside_down.whole);
-        printed.parts.extend(upside_down.parts);
+        printed.add(upside_down);
     }
     printed
 }
 
 fn read(sheet: &Sheet, limit: Binarizer) -> Vec<Code> {
+    read_and_note(sheet, limit).0
+}
+
+/// The codes on the sheet, and where there are QR codes that make no sense.
+fn read_and_note(sheet: &Sheet, limit: Binarizer) -> (Vec<Code>, Vec<Corners>) {
     let gray = &sheet.gray;
     let Ok(view) = ImageView::from_slice(gray.as_raw(), gray.width(), gray.height(), ImageFormat::Lum)
     else {
-        return Vec::new();
+        return Default::default();
     };
-    zxingcpp::read()
+    let barcodes = zxingcpp::read()
         .formats(FORMATS)
         .try_harder(true)
         .try_rotate(true)
@@ -261,19 +308,24 @@ fn read(sheet: &Sheet, limit: Binarizer) -> Vec<Code> {
         .try_downscale(true)
         .binarizer(limit)
         .text_mode(TextMode::Plain)
+        .return_errors(true)
         .from(view)
-        .unwrap_or_default()
-        .iter()
-        .filter(|barcode| barcode.is_valid())
-        .map(|barcode| {
-            let p = barcode.position();
+        .unwrap_or_default();
+    let (mut codes, mut unclear) = (Vec::new(), Vec::new());
+    for barcode in &barcodes {
+        let p = barcode.position();
+        let corners = [p.top_left, p.top_right, p.bottom_right, p.bottom_left]
+            .map(|p| sheet.on_screen(Point { x: p.x as f32, y: p.y as f32 }));
+        if barcode.is_valid() {
             let (format, text) = contents(barcode);
-            let corners = [p.top_left, p.top_right, p.bottom_right, p.bottom_left]
-                .map(|p| sheet.on_screen(Point { x: p.x as f32, y: p.y as f32 }));
-            Code { text, format, corners, printed: false }
-        })
-        .filter(|code| !code.text.is_empty())
-        .collect()
+            if !text.is_empty() {
+                codes.push(Code { text, format, corners, source: Source::Code });
+            }
+        } else if barcode.format() == BarcodeFormat::QRCode {
+            unclear.push(corners);
+        }
+    }
+    (codes, unclear)
 }
 
 #[cfg(target_os = "macos")]
@@ -282,7 +334,7 @@ fn read_with_apple(sheet: &Sheet) -> Vec<Code> {
         .into_iter()
         .map(|found| {
             let (format, text) = as_printed(found.format.into(), found.text);
-            Code { text, format, corners: found.corners.map(|p| sheet.on_screen(p)), printed: false }
+            Code { text, format, corners: found.corners.map(|p| sheet.on_screen(p)), source: Source::Code }
         })
         .collect()
 }

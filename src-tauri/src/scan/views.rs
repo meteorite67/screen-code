@@ -11,7 +11,7 @@ use image::RgbaImage;
 use zxingcpp::Binarizer;
 
 use super::sheet::Sheet;
-use super::Point;
+use super::{Corners, Point};
 
 pub struct View {
     /// Start from twice the area at half the size, for codes shown large.
@@ -117,6 +117,16 @@ impl<'a> Area<'a> {
 
     pub fn widest(&self) -> Sheet {
         Sheet::around(self.screen, self.click, WIDEST)
+    }
+
+    /// The sheet to look at a code on: the sharper one, if all of it is there.
+    pub fn showing(&self, corners: &Corners) -> &Sheet {
+        let wide = self.wide();
+        let on_it = |p: &Point| {
+            let p = wide.on_sheet(*p);
+            p.x >= 0.0 && p.y >= 0.0 && p.x < wide.gray.width() as f32 && p.y < wide.gray.height() as f32
+        };
+        if corners.iter().all(on_it) { wide } else { self.far() }
     }
 
     fn far(&self) -> &Sheet {

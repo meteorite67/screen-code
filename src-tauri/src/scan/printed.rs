@@ -6,7 +6,7 @@
 use image::GrayImage;
 
 use super::sheet::Sheet;
-use super::{as_printed, Code, Point};
+use super::{as_printed, Code, Point, Source};
 
 /// A line of text that reads from left to right, in pixels of a sheet whose
 /// bars stand upright.
@@ -75,6 +75,16 @@ pub struct Printed {
     /// Digits seen without those at the ends, which are printed apart from the
     /// others and easily missed. Good for confirming what the bars say.
     pub parts: Vec<Part>,
+    /// Other text right at the bars, as found on labels that are not products.
+    pub texts: Vec<Code>,
+}
+
+impl Printed {
+    pub fn add(&mut self, other: Self) {
+        self.whole.extend(other.whole);
+        self.parts.extend(other.parts);
+        self.texts.extend(other.texts);
+    }
 }
 
 pub struct Part {
@@ -87,35 +97,62 @@ pub struct Part {
 
 /// Reads the number of the barcode at the click, using the system's reader.
 pub fn read(sheet: &Sheet, text: impl Fn(&GrayImage) -> Vec<Line>) -> Printed {
-    let mut printed = find(sheet, &text(&sheet.gray));
-    if !printed.whole.is_empty() {
-        return printed;
+    // Only where the number should be, at a size that suits the reader. Windows
+    // finds little in a full picture, and Apple's reader finds other numbers.
+    let mut printed = Printed::default();
+    if let Some(bars) = sheet.bars() {
+        let width = bars.right - bars.left;
+        let place = Place {
+            left: bars.left - width * 0.25,
+            right: bars.right + width * 0.25,
+            // With a little of the bars, as the text may reach up into them.
+            top: bars.bottom - width * 0.08,
+            bottom: bars.bottom + width * 0.25,
+        };
+        // The digits of a product number are a thirteenth of its width tall.
+        printed = read_place(sheet, place, 40.0 * 13.0 / width, &text);
+    }
+    if printed.whole.is_empty() {
+        printed.add(find(sheet, &text(&sheet.gray)));
     }
     // A digit standing on its own is easily overlooked in a full picture, but
     // not in one of just that line.
-    if let Some(part) = printed.parts.first() {
+    if let (true, Some(part)) = (printed.whole.is_empty(), printed.parts.first()) {
         let (width, height) = (part.right - part.left, part.bottom - part.top);
-        let left = (part.left - width * 0.3).max(0.0);
-        let right = (part.right + width * 0.3).min(sheet.gray.width() as f32);
-        let top = (part.top - height * 0.6).max(0.0);
-        let bottom = (part.bottom + height * 0.6).min(sheet.gray.height() as f32);
-        let scale = (80.0 / height).clamp(1.0, 3.0);
-        let mut lines = text(&sheet.close_up(left, right, top, bottom, scale));
-        for line in &mut lines {
-            for (edge, start) in [
-                (&mut line.left, left),
-                (&mut line.right, left),
-                (&mut line.top, top),
-                (&mut line.bottom, top),
-            ] {
-                *edge = *edge / scale + start;
-            }
-        }
-        let closer = find(sheet, &lines);
-        printed.whole.extend(closer.whole);
-        printed.parts.extend(closer.parts);
+        let place = Place {
+            left: part.left - width * 0.3,
+            right: part.right + width * 0.3,
+            top: part.top - height * 0.6,
+            bottom: part.bottom + height * 0.6,
+        };
+        printed.add(read_place(sheet, place, (80.0 / height).max(1.0), &text));
     }
     printed
+}
+
+/// Part of a sheet.
+struct Place {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+/// Looks only at one place, resized by `scale`.
+fn read_place(sheet: &Sheet, place: Place, scale: f32, text: impl Fn(&GrayImage) -> Vec<Line>) -> Printed {
+    let (width, height) = (sheet.gray.width() as f32, sheet.gray.height() as f32);
+    let (left, right) = (place.left.max(0.0), place.right.min(width));
+    let (top, bottom) = (place.top.max(0.0), place.bottom.min(height));
+    if right - left < 20.0 || bottom - top < 8.0 {
+        return Printed::default();
+    }
+    let scale = scale.clamp(0.3, 4.0);
+    let mut lines = text(&sheet.close_up(left, right, top, bottom, scale));
+    for line in &mut lines {
+        (line.left, line.right) = (line.left / scale + left, line.right / scale + left);
+        (line.top, line.bottom) = (line.top / scale + top, line.bottom / scale + top);
+    }
+    find(sheet, &lines)
 }
 
 /// Whether a number read from the bars agrees with some printed digits.
@@ -128,7 +165,7 @@ fn find(sheet: &Sheet, lines: &[Line]) -> Printed {
     let mut printed = Printed::default();
     let (click, on_bars) = (sheet.focus(), sheet.shows_bars());
     for anchor in lines {
-        if !anchor.choices.iter().any(|text| digits_in(&groups(text)) >= 4) {
+        if !anchor.choices.iter().any(|text| text.chars().filter(char::is_ascii_digit).count() >= 3) {
             continue;
         }
         let row = row_of(anchor, lines);
@@ -142,19 +179,17 @@ fn find(sheet: &Sheet, lines: &[Line]) -> Printed {
         if !on_text && !its_bars {
             continue;
         }
+        if let Some(text) = its_bars.then(|| label_text(&row, sheet)).flatten() {
+            let corners = corners(sheet, left, right, anchor);
+            printed.texts.push(Code { text, format: String::new(), corners, source: Source::PrintedText });
+        }
         for groups in readings(&row) {
             match classify(&groups) {
                 Some(Number::Whole(format, digits)) => {
                     let (format, text) = as_printed(format.into(), digits);
                     if printed.whole.iter().all(|code| code.text != text) {
-                        let at = |x, y| sheet.on_screen(Point { x, y });
-                        let corners = [
-                            at(left, anchor.top),
-                            at(right, anchor.top),
-                            at(right, anchor.bottom),
-                            at(left, anchor.bottom),
-                        ];
-                        printed.whole.push(Code { text, format, corners, printed: true });
+                        let corners = corners(sheet, left, right, anchor);
+                        printed.whole.push(Code { text, format, corners, source: Source::PrintedNumber });
                     }
                 }
                 Some(Number::Part(digits)) if printed.parts.iter().all(|part| part.digits != digits) => {
@@ -166,6 +201,41 @@ fn find(sheet: &Sheet, lines: &[Line]) -> Printed {
         }
     }
     printed
+}
+
+fn corners(sheet: &Sheet, left: f32, right: f32, line: &Line) -> [Point; 4] {
+    [(left, line.top), (right, line.top), (right, line.bottom), (left, line.bottom)]
+        .map(|(x, y)| sheet.on_screen(Point { x, y }))
+}
+
+/// What the text at the bars says, if it looks like their contents rather than
+/// a heading such as "Asset tag". It must be complete, as nothing else would
+/// show that a piece is missing.
+fn label_text(row: &[&Line], sheet: &Sheet) -> Option<String> {
+    let [line] = row else { return None };
+    // Text at the edge of the picture may go on outside it.
+    let edge = sheet.gray.width() as f32 * 0.01;
+    if line.left < edge || line.right > sheet.gray.width() as f32 - edge {
+        return None;
+    }
+    // Half a number stands under one side of the bars, a whole one in the middle.
+    let bars = sheet.bars()?;
+    let off_center = ((line.left + line.right) - (bars.left + bars.right)).abs() / 2.0;
+    if off_center > (line.right - line.left) * 0.15 {
+        return None;
+    }
+    // Code 39 is often printed with its start and stop signs, *LIKE-THIS*.
+    let text = line.choices.first()?.trim().trim_matches('*').trim();
+    // Several words are a description, and an odd letter is a misread one.
+    if text.split_whitespace().count() > 2 || !text.is_ascii() {
+        return None;
+    }
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    // A product number would have been recognised, so this one has a mistake.
+    let as_number = groups(text);
+    let failed_number =
+        matches!(classify(&as_number), Some(Number::Part(_))) || (11..=15).contains(&digits_in(&as_number));
+    (digits >= 3 && text.len() >= 4 && !text.contains(':') && !failed_number).then(|| text.to_owned())
 }
 
 /// The line together with short pieces beside it, such as the first digit of
@@ -236,30 +306,48 @@ enum Number {
 }
 
 /// Recognises a product number in a row of digit groups.
+///
+/// The check digit misses one mistake in ten, such as a digit that was not
+/// seen. So the digits must also be grouped the way they are always printed.
 fn classify(groups: &[String]) -> Option<Number> {
-    let mut part = None;
-    for start in 0..groups.len() {
-        for end in start + 1..=groups.len() {
-            let window = &groups[start..end];
-            let sizes: Vec<usize> = window.iter().map(String::len).collect();
-            let digits = window.concat();
-            let format = match (digits.len(), &sizes[..]) {
-                // An EAN-13 without its first digit, or a UPC-A without both ends.
-                (12, [6, 6]) | (10, [5, 5]) => {
-                    part = Some(digits);
-                    continue;
-                }
-                (13, _) => "EAN-13",
-                (12, _) => "UPC-A",
-                (14, _) => "ITF",
-                _ => continue,
-            };
-            if check_digit_is_right(&digits) {
-                return Some(Number::Whole(format, digits));
-            }
-        }
+    // A book or magazine has 2 or 5 more digits, for its price or issue.
+    let shorter = groups.split_last().filter(|(last, rest)| matches!(last.len(), 2 | 5) && !rest.is_empty());
+    let shorter = shorter.map(|(_, rest)| rest);
+    let found: Vec<Number> = [Some(groups), shorter].into_iter().flatten().filter_map(classify_all).collect();
+    let whole = found.iter().position(|number| matches!(number, Number::Whole(..)));
+    found.into_iter().nth(whole.unwrap_or(0))
+}
+
+fn classify_all(groups: &[String]) -> Option<Number> {
+    let digits = groups.concat();
+    let mut end = 0;
+    let gaps: Vec<usize> = groups[..groups.len().saturating_sub(1)]
+        .iter()
+        .map(|group| {
+            end += group.len();
+            end
+        })
+        .collect();
+    // Gaps may be overlooked, but there is none in other places.
+    let grouped = |places: &[usize]| gaps.iter().all(|gap| places.contains(gap));
+    let format = match digits.len() {
+        // An EAN-13 without its first digit, or a UPC-A without both ends.
+        12 if gaps == [6] => return Some(Number::Part(digits)),
+        10 if gaps == [5] => return Some(Number::Part(digits)),
+        13 if grouped(&[1, 7]) => "EAN-13",
+        // Its last digit stands apart. If not, it is an EAN-13 with one missing.
+        12 if grouped(&[1, 6, 11]) && gaps.contains(&11) => "UPC-A",
+        14 if grouped(&[1, 3, 8, 13]) && !gaps.is_empty() => "ITF",
+        _ => return None,
+    };
+    if check_digit_is_right(&digits) {
+        return Some(Number::Whole(format, digits));
     }
-    part.map(Number::Part)
+    match (format, &gaps[..]) {
+        ("EAN-13", [1, 7]) => Some(Number::Part(digits[1..].to_owned())),
+        ("UPC-A", [1, 6, 11]) => Some(Number::Part(digits[1..11].to_owned())),
+        _ => None,
+    }
 }
 
 /// The check used by EAN, UPC and ITF-14: from the right, digits count three
@@ -284,7 +372,7 @@ mod tests {
 
     #[test]
     fn knows_a_product_number_however_it_is_grouped() {
-        for text in ["4 006381 333931", "4006381333931", "4006381 333931 >", "4 OO6381 33393I"] {
+        for text in ["4 006381 333931", "4006381333931", "4006381 333931 >", "4 OO6381 33393I", "4 006381 333931 51299"] {
             assert_eq!(number(text), Some(Number::Whole("EAN-13", "4006381333931".into())), "{text}");
         }
         assert_eq!(number("0 36000 29145 2"), Some(Number::Whole("UPC-A", "036000291452".into())));
@@ -295,6 +383,10 @@ mod tests {
         assert_eq!(number("4 006381 333937"), Some(Number::Part("006381333937".into())));
         assert_eq!(number("0 36000 29145 8"), Some(Number::Part("3600029145".into())));
         assert_eq!(number("Tel. 02 66101029"), None);
+        // These pass the check digit all the same, but are grouped wrongly.
+        for text in ["5 30930 017491", "530930017491", "8 011 42 115887", "4 90203011187590", "90203011187590"] {
+            assert_eq!(number(text), None, "{text}");
+        }
     }
 
     #[test]

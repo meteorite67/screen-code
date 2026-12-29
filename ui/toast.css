@@ -8,3 +8,4 @@ body { display: grid; place-items: center; }
 p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #title { font-size: 12px; font-weight: 600; color: #5ee0a0; }
 #note.failed #title { color: #ffb4a2; }
+#note.unsure #title { color: #ffd27a; }
