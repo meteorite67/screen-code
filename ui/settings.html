@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Screen Code</title>
+  <link rel="stylesheet" href="settings.css">
+  <script src="settings.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Screen Code</h1>
+    <p>Press the shortcut, then click any barcode or QR code on your screen. What it says is copied for you to paste.</p>
+  </header>
+
+  <section id="permission" hidden>
+    <h2>Allow Screen Code to see your screen</h2>
+    <p>In System Settings, turn on Screen Code under Screen Recording, then reopen the app. It looks only when you use the shortcut, and nothing leaves your Mac.</p>
+    <button id="allow" class="primary">Open System Settings</button>
+  </section>
+
+  <section class="rows">
+    <div class="row">
+      <label for="shortcut">Shortcut</label>
+      <button id="shortcut" aria-describedby="problem"></button>
+    </div>
+    <p id="problem" role="alert" hidden></p>
+    <div class="row">
+      <label for="autostart" id="autostart-label"></label>
+      <input id="autostart" type="checkbox" role="switch">
+    </div>
+  </section>
+
+  <footer id="version"></footer>
+</body>
+</html>
