@@ -99,7 +99,10 @@ jobs:
         with:
           path: files
           pattern: "{mac,windows}"
-      - run: gh release create "$TAG" files/mac/* files/windows/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Screen Code ${TAG#v}"
+      # Publishing a draft made by hand creates its tag, which starts this too.
+      - run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+            gh release create "$TAG" files/mac/* files/windows/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Screen Code ${TAG#v}"
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
