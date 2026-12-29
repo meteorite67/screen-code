@@ -228,7 +228,10 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
                             // On a thread of its own, as nothing should wait for it
                             // once the code is read or the time is up.
                             let sheet = area.upright(*far).clone();
-                            let limit = if sheet.bars().is_some() { TEXT_TIME_LIMIT } else { TIME_LIMIT };
+                            // A page of text can pass for bars from afar, but not close up.
+                            let near = area.upright(false);
+                            let on_bars = near.shows_bars() && near.bars().is_some();
+                            let limit = if on_bars { TEXT_TIME_LIMIT } else { TIME_LIMIT };
                             let (send, receive) = mpsc::channel();
                             let finished = done.clone();
                             std::thread::spawn(move || send.send(read_printed(&sheet, &finished)));
