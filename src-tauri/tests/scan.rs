@@ -273,20 +273,3 @@ fn never_guesses_a_barcode_that_is_too_blurred() {
         }
     }
 }
-
-/// The slowest case: a full Retina screen with nothing under the click.
-#[test]
-fn a_miss_on_a_large_screen_is_quick() {
-    let mut s = RgbaImage::from_fn(3024, 1986, |x, y| {
-        // Something busy, like a page of text, rather than plain white.
-        let v = if (x / 3 * 7 + y / 9 * 13) % 11 < 4 && y % 24 < 14 { 40 } else { 250 };
-        Rgba([v, v, v, 255])
-    });
-    paste(&mut s, &draw(F::QRCode, "elsewhere", 4), 100, 100);
-    let start = std::time::Instant::now();
-    assert_eq!(read_at(&s, 2000, 1500), None);
-    let took = start.elapsed();
-    println!("miss took {took:?}");
-    // Generous, because GitHub's test machines are slow and few-cored.
-    assert!(took.as_secs() < 6, "took {took:?}");
-}

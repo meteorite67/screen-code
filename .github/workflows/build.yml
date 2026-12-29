@@ -25,8 +25,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      # Built as the app is, because debug builds read far more slowly.
+      - run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml -- --nocapture
+      - run: cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
   app:
     strategy:

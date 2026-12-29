@@ -11,6 +11,7 @@ mod vision;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 use serde::Serialize;
@@ -118,6 +119,10 @@ pub fn find_all(image: &RgbaImage) -> Vec<Code> {
     found
 }
 
+/// No new look is started after this long, so that a click is always answered
+/// soon, even on a slow computer.
+const TIME_LIMIT: Duration = Duration::from_secs(4);
+
 /// One piece of work in the search for a clicked code.
 enum Look {
     Ours(&'static View),
@@ -147,14 +152,15 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     .collect();
 
     // Several threads take the next look from the list until one of them
-    // settles the answer or the list runs out.
+    // settles the answer, or the list or the time runs out.
+    let start = Instant::now();
     let next = AtomicUsize::new(0);
     let done = AtomicBool::new(false);
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 12);
     std::thread::scope(|threads| {
         for _ in 0..workers {
             threads.spawn(|| {
-                while !done.load(Ordering::Relaxed) {
+                while !done.load(Ordering::Relaxed) && start.elapsed() < TIME_LIMIT {
                     let Some(look) = looks.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
                     match look {
                         Look::Ours(view) => {

@@ -68,6 +68,9 @@ $form.ClientSize = New-Object Drawing.Size ($image.Width / 2), ($image.Height / 
 $box = New-Object Windows.Forms.PictureBox
 $box.Dock = "Fill"; $box.SizeMode = "StretchImage"; $box.Image = $image
 $form.Controls.Add($box); $form.Show(); $form.Activate(); Pause 700
+# Windows only lets a program take the front after a real click on it.
+Click ($form.Left + 300) ($form.Top + 14); Pause 400
+Check ((FrontProcess) -eq $PID) "the test window is in front"
 
 $spots = @(
   @("https://example.com/qr?id=42", 184, 236), @("ABC-000123", 602, 282),
@@ -89,15 +92,25 @@ foreach ($spot in $spots) {
   Check ($got -ceq $text) "clicked '$text' -> '$got' in $took ms"
   Pause 400
   if ($first) { Shot "2-copied" }
-  Check ((FrontProcess) -eq $PID) "focus went back"
+  Check ((FrontProcess) -eq $PID) "focus went back (to $((Get-Process -Id (FrontProcess)).ProcessName))"
   $first = $false
 }
 
 [Windows.Forms.Clipboard]::SetText("untouched")
 Shortcut; Pause 900
 $empty = $box.PointToScreen((New-Object Drawing.Point 880, 20))
-Click $empty.X $empty.Y; Pause 900
-Shot "3-miss"
+$clock = [Diagnostics.Stopwatch]::StartNew()
+Click $empty.X $empty.Y; Pause 600
+Shot "3-reading"
+# The message for a miss is red, near the top middle of the screen.
+$screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+$dot = New-Object Drawing.Bitmap 1, 1; $pen = [Drawing.Graphics]::FromImage($dot)
+Until {
+  $pen.CopyFromScreen([int]($screen.Width / 2 - 100), 62, 0, 0, $dot.Size)
+  $c = $dot.GetPixel(0, 0); $c.R -gt 100 -and $c.G -lt 90 -and $c.B -lt 70
+} 8000 | Out-Null
+Check ($clock.ElapsedMilliseconds -lt 7000) "told about the miss after $($clock.ElapsedMilliseconds) ms"
+Shot "4-miss"
 Check ((FrontProcess) -eq $process.Id) "a miss keeps the overlay open"
 Press @(0x1B); Pause 500
 Check ((FrontProcess) -eq $PID) "Esc closes the overlay"

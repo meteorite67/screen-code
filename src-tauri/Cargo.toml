@@ -34,7 +34,8 @@ arboard = { version = "3.7.0", default-features = false }
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
+# Speed over size: reading a poor photo is a lot of work.
+opt-level = 3
 panic = "abort"
 strip = true
 

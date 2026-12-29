@@ -4,6 +4,7 @@ const { listen } = window.__TAURI__.event;
 const outlines = document.getElementById("outlines");
 const hint = document.getElementById("hint");
 let busy = false;
+let slow;
 
 function say(text, miss = false) {
   hint.textContent = text;
@@ -12,6 +13,7 @@ function say(text, miss = false) {
 
 function reset() {
   busy = false;
+  clearTimeout(slow);
   document.body.classList.remove("reading");
   outlines.replaceChildren();
   say("Click a code to copy it. Esc to cancel.");
@@ -33,6 +35,14 @@ listen("codes", ({ payload }) => {
   );
 });
 
+// The picture is taken, so our own drawings can no longer cover a code. Most
+// codes are read at once; only mention it when one takes longer.
+listen("captured", () => {
+  document.body.classList.remove("reading");
+  clearTimeout(slow);
+  if (busy) slow = setTimeout(() => say("Reading…"), 250);
+});
+
 document.addEventListener("mousedown", async (event) => {
   event.preventDefault();
   if (event.button !== 0) return invoke("cancel");
@@ -45,6 +55,7 @@ document.addEventListener("mousedown", async (event) => {
     y: event.clientY / window.innerHeight,
   }).catch(() => false);
   busy = false;
+  clearTimeout(slow);
   document.body.classList.remove("reading");
   if (!found) say("No code read there. If it is small or blurry, press Esc, zoom in on it and try again.", true);
 });

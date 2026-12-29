@@ -160,6 +160,8 @@ pub fn pick(app: AppHandle, window: WebviewWindow, x: f64, y: f64) -> bool {
     // A fresh picture, not the one used for outlines: some codes, such as
     // sign-in QR codes, change every few seconds.
     let Some(image) = screens::capture(screen.id) else { return false };
+    // The page hid itself for the picture and may show again.
+    let _ = window.emit_to(window.label(), "captured", ());
     let pixel = |fraction: f64, size: u32| (fraction.clamp(0.0, 1.0) * size as f64) as u32;
     let Some(code) = scan::read_at(&image, pixel(x, image.width()), pixel(y, image.height())) else {
         return false;
