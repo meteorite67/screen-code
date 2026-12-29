@@ -268,6 +268,8 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
             });
         }
     });
+    // Text that is still being read would only slow down the next click.
+    done.store(true, Ordering::Relaxed);
     let tally = tally.into_inner().unwrap();
     tally.answer()
 }
@@ -304,22 +306,20 @@ pub fn prepare() {
 /// Reads the number printed at a barcode that stands upright, or upside down.
 /// The quick looks come first, as each can take half a second on a slow computer.
 fn read_printed(sheet: &Sheet, done: &AtomicBool) -> Printed {
+    let text = |picture: &GrayImage| if done.load(Ordering::Relaxed) { Vec::new() } else { text::read(picture) };
     let ways = [sheet, &sheet.turned(180.0)];
-    let mut all = Printed::default();
     let mut strips = Vec::new();
     for sheet in ways {
-        if done.load(Ordering::Relaxed) {
-            return all;
-        }
-        let printed = printed::read_strip(sheet, text::read);
+        let printed = printed::read_strip(sheet, text);
         if !printed.whole.is_empty() {
             return printed;
         }
         strips.push(printed);
     }
+    let mut all = Printed::default();
     for (sheet, mut printed) in ways.into_iter().zip(strips) {
-        if all.whole.is_empty() && !done.load(Ordering::Relaxed) {
-            printed::read_all(sheet, &mut printed, text::read);
+        if all.whole.is_empty() {
+            printed::read_all(sheet, &mut printed, text);
         }
         all.add(printed);
     }
