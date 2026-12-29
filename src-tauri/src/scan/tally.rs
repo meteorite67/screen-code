@@ -105,10 +105,11 @@ impl Tally {
         }
     }
 
-    /// The printed text, if every look at it saw the same.
+    /// The printed text, if it was seen more than once and always the same.
     fn agreed_text(&self) -> Option<&Code> {
-        let first = self.texts.first()?;
-        self.texts.iter().all(|other| same_text(&other.text, &first.text)).then_some(first)
+        let (first, others) = self.texts.split_first()?;
+        let agreed = !others.is_empty() && others.iter().all(|other| same_text(&other.text, &first.text));
+        agreed.then_some(first)
     }
 
     fn winner(&self, (least, times): (u32, u32)) -> Option<&Code> {

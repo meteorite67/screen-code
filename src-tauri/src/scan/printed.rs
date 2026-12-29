@@ -110,7 +110,11 @@ pub fn read(sheet: &Sheet, text: impl Fn(&GrayImage) -> Vec<Line>) -> Printed {
             bottom: bars.bottom + width * 0.25,
         };
         // The digits of a product number are a thirteenth of its width tall.
-        printed = read_place(sheet, place, 40.0 * 13.0 / width, &text);
+        for digits in [40.0, 64.0] {
+            if printed.whole.is_empty() {
+                printed.add(read_place(sheet, &place, digits * 13.0 / width, &text));
+            }
+        }
     }
     if printed.whole.is_empty() {
         printed.add(find(sheet, &text(&sheet.gray)));
@@ -125,7 +129,7 @@ pub fn read(sheet: &Sheet, text: impl Fn(&GrayImage) -> Vec<Line>) -> Printed {
             top: part.top - height * 0.6,
             bottom: part.bottom + height * 0.6,
         };
-        printed.add(read_place(sheet, place, (80.0 / height).max(1.0), &text));
+        printed.add(read_place(sheet, &place, (80.0 / height).max(1.0), &text));
     }
     printed
 }
@@ -139,7 +143,7 @@ struct Place {
 }
 
 /// Looks only at one place, resized by `scale`.
-fn read_place(sheet: &Sheet, place: Place, scale: f32, text: impl Fn(&GrayImage) -> Vec<Line>) -> Printed {
+fn read_place(sheet: &Sheet, place: &Place, scale: f32, text: impl Fn(&GrayImage) -> Vec<Line>) -> Printed {
     let (width, height) = (sheet.gray.width() as f32, sheet.gray.height() as f32);
     let (left, right) = (place.left.max(0.0), place.right.min(width));
     let (top, bottom) = (place.top.max(0.0), place.bottom.min(height));
@@ -220,6 +224,11 @@ fn label_text(row: &[&Line], sheet: &Sheet) -> Option<String> {
     }
     // Half a number stands under one side of the bars, a whole one in the middle.
     let bars = sheet.bars()?;
+    // Blurred bars can themselves look like text, such as 11/111/1.
+    let strokes = |c: char| !c.is_alphanumeric() || matches!(c, '1' | 'I' | 'i' | 'l' | 'L' | 'J');
+    if line.height() > (bars.right - bars.left) * 0.2 || line.choices.first()?.chars().all(strokes) {
+        return None;
+    }
     let off_center = ((line.left + line.right) - (bars.left + bars.right)).abs() / 2.0;
     if off_center > (line.right - line.left) * 0.15 {
         return None;
@@ -232,9 +241,8 @@ fn label_text(row: &[&Line], sheet: &Sheet) -> Option<String> {
     }
     let digits = text.chars().filter(char::is_ascii_digit).count();
     // A product number would have been recognised, so this one has a mistake.
-    let as_number = groups(text);
-    let failed_number =
-        matches!(classify(&as_number), Some(Number::Part(_))) || (11..=15).contains(&digits_in(&as_number));
+    let letters = text.chars().filter(char::is_ascii_alphabetic).count();
+    let failed_number = classify(&groups(text)).is_some() || ((11..=15).contains(&digits) && letters <= 2);
     (digits >= 3 && text.len() >= 4 && !text.contains(':') && !failed_number).then(|| text.to_owned())
 }
 
@@ -282,8 +290,20 @@ fn groups(text: &str) -> Vec<String> {
     }
     text.split(|c: char| !c.is_alphanumeric() && c != '|')
         .filter(|group| !group.is_empty())
-        .filter_map(|group| group.chars().map(as_digit).collect())
+        .flat_map(|group| match group.chars().map(as_digit).collect() {
+            Some(digits) => vec![digits],
+            None => halves(group).unwrap_or_default(),
+        })
         .collect()
+}
+
+/// The two halves of a product number with the bars between them taken for a
+/// letter, as in 006381K333931.
+fn halves(group: &str) -> Option<Vec<String>> {
+    let (left, rest) = group.split_at_checked(6)?;
+    let (middle, right) = rest.split_at_checked(rest.len().checked_sub(6)?)?;
+    let digits = |half: &str| half.bytes().all(|b| b.is_ascii_digit());
+    ((1..=2).contains(&middle.len()) && digits(left) && digits(right)).then(|| vec![left.into(), right.into()])
 }
 
 fn as_digit(c: char) -> Option<char> {
@@ -310,12 +330,30 @@ enum Number {
 /// The check digit misses one mistake in ten, such as a digit that was not
 /// seen. So the digits must also be grouped the way they are always printed.
 fn classify(groups: &[String]) -> Option<Number> {
+    let mut ways = vec![groups.to_vec()];
     // A book or magazine has 2 or 5 more digits, for its price or issue.
-    let shorter = groups.split_last().filter(|(last, rest)| matches!(last.len(), 2 | 5) && !rest.is_empty());
-    let shorter = shorter.map(|(_, rest)| rest);
-    let found: Vec<Number> = [Some(groups), shorter].into_iter().flatten().filter_map(classify_all).collect();
+    if let Some((_, rest)) = groups.split_last().filter(|(last, _)| matches!(last.len(), 2 | 5)) {
+        ways.push(rest.to_vec());
+    }
+    ways.extend((1..=3).filter_map(|bars| without_middle_bars(groups, bars)));
+    let found: Vec<Number> = ways.iter().filter_map(|way| classify_all(way)).collect();
     let whole = found.iter().position(|number| matches!(number, Number::Whole(..)));
     found.into_iter().nth(whole.unwrap_or(0))
+}
+
+/// The longer bars between the halves of a number may be taken for ones, as in
+/// 4 006381 11 333931. This gives the groups without them, if they are there.
+fn without_middle_bars(groups: &[String], bars: usize) -> Option<Vec<String>> {
+    let digits = groups.concat();
+    let first = digits.len().checked_sub(12 + bars).filter(|first| *first <= 1)?;
+    let (left, rest) = digits.split_at(first + 6);
+    let (middle, right) = rest.split_at(bars);
+    let mut end = 0;
+    let fits = groups[..groups.len() - 1].iter().all(|group| {
+        end += group.len();
+        end == first || (first + 6..=first + 6 + bars).contains(&end)
+    });
+    (fits && middle.bytes().all(|digit| digit == b'1')).then(|| vec![left.to_owned(), right.to_owned()])
 }
 
 fn classify_all(groups: &[String]) -> Option<Number> {
@@ -384,9 +422,17 @@ mod tests {
         assert_eq!(number("0 36000 29145 8"), Some(Number::Part("3600029145".into())));
         assert_eq!(number("Tel. 02 66101029"), None);
         // These pass the check digit all the same, but are grouped wrongly.
-        for text in ["5 30930 017491", "530930017491", "8 011 42 115887", "4 90203011187590", "90203011187590"] {
+        for text in ["5 30930 017491", "530930017491", "8 011 42 115887", "90203 011187590"] {
             assert_eq!(number(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn bars_taken_for_ones_are_left_out() {
+        for text in ["4 00638111333931", "4 006381 11 333931", "4 0063811 1333931", "4 006381 1333931", "4 006381K333931"] {
+            assert_eq!(number(text), Some(Number::Whole("EAN-13", "4006381333931".into())), "{text}");
+        }
+        assert_eq!(number("00638111333931"), Some(Number::Part("006381333931".into())));
     }
 
     #[test]

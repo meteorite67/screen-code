@@ -5,14 +5,14 @@
 //! the code is redrawn as if the surface were bent the other way, by different
 //! amounts, until its own error correction says that everything fits.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use image::GrayImage;
 use zxingcpp::{BarcodeFormat, Binarizer, ImageFormat, ImageView, TextMode};
 
-use super::sheet::Sheet;
+use super::views::Area;
 use super::{contents, Code, Corners, Point, Source};
 
 /// How the surface is bent. Positions on the code run from -1 to 1.
@@ -32,36 +32,34 @@ struct Bend {
 }
 
 /// How many bends to try. On the test photos hardly any code needed more.
-const BENDS: usize = 600;
+pub const BENDS: usize = 600;
 
 /// Size of the redrawn picture, and how much of it is margin on each side.
 const SIDE: u32 = 480;
 const MARGIN: f32 = 0.22;
 
-/// Reads the code between these corners (on the screen), if some bend fits.
-pub fn read(sheet: &Sheet, corners: Corners, deadline: Instant) -> Option<Code> {
+/// Reads one of the codes at these corners (on the screen), if one of the bends
+/// numbered by `which` fits it.
+pub fn read(area: &Area, places: &[Corners], which: Range<usize>, done: &AtomicBool) -> Option<Code> {
     static ALL: OnceLock<Vec<Bend>> = OnceLock::new();
-    let bends = ALL.get_or_init(bends);
-    let place = Homography::from_corners(corners.map(|p| sheet.on_sheet(p)));
-    let next = AtomicUsize::new(0);
-    let done = AtomicBool::new(false);
-    let found = Mutex::new(None);
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                while !done.load(Ordering::Relaxed) && Instant::now() < deadline {
-                    let Some(bend) = bends.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                    if let Some((format, text)) = decode(&redraw(&sheet.gray, &place, *bend)) {
-                        done.store(true, Ordering::Relaxed);
-                        *found.lock().unwrap() = Some((format, text));
-                    }
-                }
-            });
+    let places: Vec<_> = places
+        .iter()
+        .map(|corners| {
+            let sheet = area.showing(corners);
+            (corners, sheet, Homography::from_corners(corners.map(|p| sheet.on_sheet(p))))
+        })
+        .collect();
+    for bend in &ALL.get_or_init(bends)[which] {
+        for (corners, sheet, place) in &places {
+            if done.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some((format, text)) = decode(&redraw(&sheet.gray, place, *bend)) {
+                return Some(Code { text, format, corners: **corners, source: Source::Code });
+            }
         }
-    });
-    let (format, text) = found.into_inner().unwrap()?;
-    Some(Code { text, format, corners, source: Source::Code })
+    }
+    None
 }
 
 /// The bends worth trying, the slight ones first.

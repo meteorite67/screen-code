@@ -17,6 +17,7 @@ mod windows_text;
 #[cfg(windows)]
 use windows_text as text;
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -155,6 +156,10 @@ const TEXT_AFTER: usize = 22;
 /// with its corners placed a little differently.
 const BENT_PLACES: usize = 6;
 
+/// Which looks are for the likeliest bends, and how many bends make up a look.
+const BENT_AFTER: [usize; 5] = [10, 13, 16, 19, 22];
+const BENT_STEP: usize = 20;
+
 /// One piece of work in the search for a clicked code.
 enum Look {
     Ours(&'static View),
@@ -164,6 +169,8 @@ enum Look {
     AppleWidest,
     /// The printed number, near or from twice as far.
     Text { far: bool },
+    /// QR codes that make no sense, bent back in some of the possible ways.
+    Bent(Range<usize>),
 }
 
 /// The code the user clicked on, if there is one that can be read for certain.
@@ -189,6 +196,12 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     for (place, far) in [(TEXT_AFTER, false), (TEXT_AFTER + 1, true)] {
         looks.insert(place, Look::Text { far });
     }
+    // The likeliest bends come early, so that a slow computer gets to them too.
+    // Later all are tried, as more places may be known by then.
+    for (i, place) in BENT_AFTER.into_iter().enumerate() {
+        looks.insert(place, Look::Bent(i * BENT_STEP..(i + 1) * BENT_STEP));
+    }
+    looks.extend((0..bent::BENDS).step_by(BENT_STEP).map(|from| Look::Bent(from..from + BENT_STEP)));
 
     // Several threads take the next look from the list until one of them
     // settles the answer, or the list or the time runs out.
@@ -222,6 +235,13 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
                                 }
                             }
                         }
+                        Look::Bent(which) => {
+                            let places = bent_places(&bent.lock().unwrap(), click);
+                            if !places.is_empty() && !tally.lock().unwrap().has_code() {
+                                let code = bent::read(&area, &places, which.clone(), &done);
+                                tally.lock().unwrap().add(Vec::from_iter(code));
+                            }
+                        }
                         #[cfg(target_os = "macos")]
                         Look::AppleWide => {
                             let codes = read_with_apple(area.wide());
@@ -240,20 +260,14 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
             });
         }
     });
-    let mut tally = tally.into_inner().unwrap();
-    if !tally.has_code() {
-        let places = bent_places(bent.into_inner().unwrap(), click);
-        let deadline = start + TIME_LIMIT;
-        let code = places.iter().find_map(|corners| bent::read(area.showing(corners), *corners, deadline));
-        tally.add(Vec::from_iter(code));
-    }
+    let tally = tally.into_inner().unwrap();
     tally.answer()
 }
 
 /// Which of the QR codes that make no sense may be the clicked one, each once.
-fn bent_places(all: Vec<Corners>, click: Point) -> Vec<Corners> {
+fn bent_places(all: &[Corners], click: Point) -> Vec<Corners> {
     let mut places: Vec<(Corners, f32)> = Vec::new();
-    for corners in all {
+    for &corners in all {
         let shape = Code { text: String::new(), format: String::new(), corners, source: Source::Code };
         let size = shape.size();
         let known = places.iter().any(|(other, _)| (0..4).all(|i| length(other[i], corners[i]) < size * 0.04));
