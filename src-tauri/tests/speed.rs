@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use image::{Rgba, RgbaImage};
-use screen_code::scan::read_at;
+use screen_code::scan::{prepare, read_at};
 
 /// The slowest case: a full Retina screen with nothing under the click.
 #[test]
@@ -13,6 +13,8 @@ fn a_miss_on_a_large_screen_is_quick() {
         let v = if (x / 3 * 7 + y / 9 * 13) % 11 < 4 && y % 24 < 14 { 40 } else { 250 };
         Rgba([v, v, v, 255])
     });
+    // As the app does when it starts.
+    prepare();
     let start = Instant::now();
     assert_eq!(read_at(&screen, 2000, 1500), None);
     let took = start.elapsed();

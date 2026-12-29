@@ -3,20 +3,28 @@
 //! This module knows nothing about windows, shortcuts or the clipboard, so it
 //! can be tested with plain images.
 
+mod printed;
 mod sheet;
 mod tally;
 mod views;
 #[cfg(target_os = "macos")]
 mod vision;
+#[cfg(target_os = "macos")]
+use vision::text;
+#[cfg(windows)]
+mod windows_text;
+#[cfg(windows)]
+use windows_text as text;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use image::RgbaImage;
+use image::{GrayImage, RgbaImage};
 use serde::Serialize;
 use zxingcpp::{BarcodeFormat, Binarizer, ContentType, ImageFormat, ImageView, TextMode};
 
+use printed::Printed;
 use sheet::Sheet;
 use tally::Tally;
 use views::{Area, View, VIEWS};
@@ -55,6 +63,8 @@ pub struct Code {
     pub format: String,
     /// Corners in image pixels, clockwise from the code's own top left.
     pub corners: [Point; 4],
+    /// Read from the number printed beside the bars, not from the bars.
+    pub printed: bool,
 }
 
 impl Code {
@@ -123,6 +133,9 @@ pub fn find_all(image: &RgbaImage) -> Vec<Code> {
 /// soon, even on a slow computer.
 const TIME_LIMIT: Duration = Duration::from_secs(4);
 
+/// How many looks come before reading the printed number.
+const TEXT_AFTER: usize = 22;
+
 /// One piece of work in the search for a clicked code.
 enum Look {
     Ours(&'static View),
@@ -130,6 +143,8 @@ enum Look {
     AppleWide,
     #[cfg(target_os = "macos")]
     AppleWidest,
+    /// The printed number, near or from twice as far.
+    Text { far: bool },
 }
 
 /// The code the user clicked on, if there is one that can be read for certain.
@@ -141,7 +156,7 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     let area = Area::new(image, click);
     let tally = Mutex::new(Tally::new(click));
 
-    let looks: Vec<Look> = [
+    let mut looks: Vec<Look> = [
         #[cfg(target_os = "macos")]
         Look::AppleWide,
         #[cfg(target_os = "macos")]
@@ -150,12 +165,16 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     .into_iter()
     .chain(VIEWS.iter().map(Look::Ours))
     .collect();
+    // Reading text is slow, so it waits until the easy codes have been settled.
+    for (place, far) in [(TEXT_AFTER, false), (TEXT_AFTER + 1, true)] {
+        looks.insert(place, Look::Text { far });
+    }
 
     // Several threads take the next look from the list until one of them
     // settles the answer, or the list or the time runs out.
     let start = Instant::now();
     let next = AtomicUsize::new(0);
-    let done = AtomicBool::new(false);
+    let done = Arc::new(AtomicBool::new(false));
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 12);
     std::thread::scope(|threads| {
         for _ in 0..workers {
@@ -167,6 +186,20 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
                             let (sheet, limit) = area.look(view);
                             let codes = read(&sheet, limit);
                             tally.lock().unwrap().add(codes);
+                        }
+                        Look::Text { far } => {
+                            // On a thread of its own, as nothing should wait for it
+                            // once the code is read or the time is up.
+                            let sheet = area.upright(*far).clone();
+                            let (send, receive) = mpsc::channel();
+                            let finished = done.clone();
+                            std::thread::spawn(move || send.send(read_printed(&sheet, &finished)));
+                            while !done.load(Ordering::Relaxed) && start.elapsed() < TIME_LIMIT {
+                                if let Ok(printed) = receive.recv_timeout(Duration::from_millis(10)) {
+                                    tally.lock().unwrap().add_printed(printed);
+                                    break;
+                                }
+                            }
                         }
                         #[cfg(target_os = "macos")]
                         Look::AppleWide => {
@@ -188,6 +221,30 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     });
     let tally = tally.into_inner().unwrap();
     tally.answer()
+}
+
+/// Gets the system's text reader going, which can take long the first time.
+pub fn prepare() {
+    let picture = zxingcpp::create(BarcodeFormat::EAN13)
+        .from_str("4006381333931")
+        .and_then(|code| code.to_image_with(&zxingcpp::write().scale(4).add_hrt(true).add_quiet_zones(true)));
+    if let Ok(picture) = picture {
+        let (width, height) = (picture.width() as u32, picture.height() as u32);
+        if let Some(gray) = GrayImage::from_raw(width, height, picture.data()) {
+            text::read(&gray);
+        }
+    }
+}
+
+/// Reads the number printed at a barcode that stands upright, or upside down.
+fn read_printed(sheet: &Sheet, done: &AtomicBool) -> Printed {
+    let mut printed = printed::read(sheet, text::read);
+    if printed.whole.is_empty() && !done.load(Ordering::Relaxed) {
+        let upside_down = printed::read(&sheet.turned(180.0), text::read);
+        printed.whole.extend(upside_down.whole);
+        printed.parts.extend(upside_down.parts);
+    }
+    printed
 }
 
 fn read(sheet: &Sheet, limit: Binarizer) -> Vec<Code> {
@@ -213,7 +270,7 @@ fn read(sheet: &Sheet, limit: Binarizer) -> Vec<Code> {
             let (format, text) = contents(barcode);
             let corners = [p.top_left, p.top_right, p.bottom_right, p.bottom_left]
                 .map(|p| sheet.on_screen(Point { x: p.x as f32, y: p.y as f32 }));
-            Code { text, format, corners }
+            Code { text, format, corners, printed: false }
         })
         .filter(|code| !code.text.is_empty())
         .collect()
@@ -225,7 +282,7 @@ fn read_with_apple(sheet: &Sheet) -> Vec<Code> {
         .into_iter()
         .map(|found| {
             let (format, text) = as_printed(found.format.into(), found.text);
-            Code { text, format, corners: found.corners.map(|p| sheet.on_screen(p)) }
+            Code { text, format, corners: found.corners.map(|p| sheet.on_screen(p)), printed: false }
         })
         .collect()
 }

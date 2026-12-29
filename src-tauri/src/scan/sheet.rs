@@ -40,6 +40,11 @@ impl Sheet {
         Point { x: m[0] * p.x + m[1] * p.y + m[2], y: m[3] * p.x + m[4] * p.y + m[5] }
     }
 
+    /// Where the user clicked, in this picture.
+    pub fn focus(&self) -> Point {
+        self.focus
+    }
+
     /// Keeps only the part within `reach` pixels of the click.
     pub fn closer(&self, reach: u32) -> Self {
         let left = (self.focus.x as u32).saturating_sub(reach);
@@ -106,15 +111,62 @@ impl Sheet {
 
     /// Turns the picture so that the bars nearest the click stand straight up.
     pub fn upright(&self) -> Self {
-        self.turned(self.lean())
+        let reach = self.gray.width().max(self.gray.height()) / 6;
+        self.turned(self.direction(reach as usize).0)
+    }
+
+    /// Whether the click is on bars rather than on a 2D code or other things.
+    /// Measured on test photos: 98 in 100 barcodes are above this strength, and
+    /// 98 in 100 QR codes and Data Matrix codes are below it.
+    pub fn shows_bars(&self) -> bool {
+        self.direction(60).1 > 0.5
+    }
+
+    /// Whether upright bars run without a break from the click to a line of text
+    /// lying between `left` and `right`. A barcode's own number touches its
+    /// bars, or nearly; the next barcode's number is past a gap.
+    pub fn bars_lead_to(&self, left: f32, right: f32, top: f32, bottom: f32) -> bool {
+        let (width, height) = (self.gray.width() as usize, self.gray.height() as usize);
+        let from = (left.max(0.0) as usize).min(width - 1);
+        let to = (right.max(0.0) as usize).clamp(from + 1, width);
+        let click = (self.focus.y as usize).min(height - 1);
+        // Half a line of space is allowed between the bars and the text.
+        let space = (bottom - top) * 0.5;
+        let (first, last) = if self.focus.y < top {
+            (click, (top - space).max(self.focus.y) as usize)
+        } else {
+            ((bottom + space).min(self.focus.y) as usize, click)
+        };
+
+        // How much the brightness changes across the bars, a few rows at a time.
+        let change = |y: usize| -> f32 {
+            let rows = y.saturating_sub(2)..(y + 3).min(height);
+            let mut sums = vec![0f32; to - from];
+            for row in rows {
+                let row = &self.gray.as_raw()[row * width + from..row * width + to];
+                sums.iter_mut().zip(row).for_each(|(sum, v)| *sum += *v as f32);
+            }
+            sums.windows(3).map(|w| (w[2] - w[0]).abs()).sum()
+        };
+        let here = change(click);
+        here > 0.0 && (first..=last.min(height - 1)).step_by(3).all(|y| change(y) > here * 0.35)
+    }
+
+    /// The part between these edges, enlarged, for a closer look at some text.
+    pub fn close_up(&self, left: f32, right: f32, top: f32, bottom: f32, scale: f32) -> GrayImage {
+        let (width, height) = (self.gray.width(), self.gray.height());
+        let (x, y) = ((left as u32).min(width - 1), (top as u32).min(height - 1));
+        let part = imageops::crop_imm(&self.gray, x, y, (right - left) as u32, (bottom - top) as u32).to_image();
+        let size = |length: u32| ((length as f32 * scale) as u32).max(1);
+        imageops::resize(&part, size(part.width()), size(part.height()), imageops::FilterType::Triangle)
     }
 
     /// The direction in which brightness changes most around the click, which
-    /// for a barcode is straight across its bars.
-    fn lean(&self) -> f32 {
+    /// for a barcode is straight across its bars, in degrees. Also how strongly
+    /// that direction stands out, from 0 (not at all) to 1 (nothing but bars).
+    fn direction(&self, reach: usize) -> (f32, f32) {
         let (width, height) = (self.gray.width() as usize, self.gray.height() as usize);
         let smooth = blur(&to_floats(&self.gray), width, height, 2);
-        let reach = width.max(height) / 6;
         let (fx, fy) = (self.focus.x as usize, self.focus.y as usize);
         let (mut xx, mut yy, mut xy) = (0f64, 0f64, 0f64);
         for y in fy.saturating_sub(reach).max(1)..(fy + reach).min(height - 1) {
@@ -127,7 +179,9 @@ impl Sheet {
                 xy += dx * dy;
             }
         }
-        (0.5 * (2.0 * xy).atan2(xx - yy)).to_degrees() as f32
+        let angle = 0.5 * (2.0 * xy).atan2(xx - yy);
+        let strength = (xx - yy).hypot(2.0 * xy) / (xx + yy + 1.0);
+        (angle.to_degrees() as f32, strength as f32)
     }
 
     /// Averages up and down only. On upright bars this removes noise and

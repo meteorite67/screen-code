@@ -1,5 +1,5 @@
-//! Apple's own barcode reader, which every Mac has. It is made for camera
-//! photos and copes well with blur, curves and glare. Mac only.
+//! Apple's own readers for barcodes and for text, which every Mac has. They are
+//! made for camera photos and cope well with blur, curves and glare. Mac only.
 
 use image::GrayImage;
 use objc2::{runtime::AnyObject, AnyThread, ClassType};
@@ -8,7 +8,9 @@ use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
 };
 use objc2_foundation::{NSArray, NSDictionary};
-use objc2_vision::{VNBarcodeObservation, VNDetectBarcodesRequest, VNImageOption, VNImageRequestHandler};
+use objc2_vision::{
+    VNBarcodeObservation, VNDetectBarcodesRequest, VNImageOption, VNImageRequestHandler, VNRequest,
+};
 
 use super::Point;
 
@@ -24,9 +26,19 @@ pub fn read(gray: &GrayImage) -> Vec<Found> {
 }
 
 fn try_read(gray: &GrayImage) -> Option<Vec<Found>> {
+    // SAFETY: plain object creation.
+    let request = unsafe { VNDetectBarcodesRequest::new() };
+    perform(request.as_super().as_super(), gray)?;
+
+    // SAFETY: read after the request has finished, on the same thread.
+    let results = unsafe { request.results() }?;
+    let (width, height) = (gray.width() as f32, gray.height() as f32);
+    Some(results.iter().filter_map(|result| describe(&result, width, height)).collect())
+}
+
+fn perform(request: &VNRequest, gray: &GrayImage) -> Option<()> {
     let image = to_cg_image(gray)?;
     // SAFETY: plain object creation with an empty options dictionary.
-    let request = unsafe { VNDetectBarcodesRequest::new() };
     let handler = unsafe {
         VNImageRequestHandler::initWithCGImage_options(
             VNImageRequestHandler::alloc(),
@@ -34,13 +46,50 @@ fn try_read(gray: &GrayImage) -> Option<Vec<Found>> {
             &NSDictionary::<VNImageOption, AnyObject>::new(),
         )
     };
-    let requests = NSArray::from_slice(&[request.as_super().as_super()]);
-    handler.performRequests_error(&requests).ok()?;
+    handler.performRequests_error(&NSArray::from_slice(&[request])).ok()
+}
 
-    // SAFETY: read after the request has finished, on the same thread.
-    let results = unsafe { request.results() }?;
-    let (width, height) = (gray.width() as f32, gray.height() as f32);
-    Some(results.iter().filter_map(|result| describe(&result, width, height)).collect())
+/// Reading printed text.
+pub mod text {
+    use image::GrayImage;
+    use objc2::ClassType;
+    use objc2_vision::{VNRecognizeTextRequest, VNRequestTextRecognitionLevel};
+
+    use crate::scan::printed::Line;
+
+    pub fn read(gray: &GrayImage) -> Vec<Line> {
+        objc2::rc::autoreleasepool(|_| try_read(gray)).unwrap_or_default()
+    }
+
+    fn try_read(gray: &GrayImage) -> Option<Vec<Line>> {
+        let request = VNRecognizeTextRequest::new();
+        request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+        // Numbers are not words; "corrections" would only spoil them.
+        request.setUsesLanguageCorrection(false);
+        super::perform(request.as_super().as_super(), gray)?;
+
+        let results = request.results()?;
+        let (width, height) = (gray.width() as f32, gray.height() as f32);
+        let lines = results.iter().filter_map(|result| {
+            // Upside-down text is read too, but its pieces are in the wrong order.
+            let (start, end) = unsafe { (result.topLeft(), result.topRight()) };
+            if end.x - start.x < (end.y - start.y).abs() {
+                return None;
+            }
+            // SAFETY: these only read values from a finished result.
+            let (choices, place) = unsafe { (result.topCandidates(5), result.boundingBox()) };
+            // Fractions of the picture, measured from the bottom left.
+            let (left, bottom) = (place.origin.x as f32, 1.0 - place.origin.y as f32);
+            Some(Line {
+                choices: choices.iter().map(|choice| choice.string().to_string()).collect(),
+                left: left * width,
+                right: (left + place.size.width as f32) * width,
+                top: (bottom - place.size.height as f32) * height,
+                bottom: bottom * height,
+            })
+        });
+        Some(lines.collect())
+    }
 }
 
 fn describe(result: &VNBarcodeObservation, width: f32, height: f32) -> Option<Found> {

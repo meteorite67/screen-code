@@ -1,5 +1,7 @@
 //! The connected screens: where they are, and taking a picture of one.
 
+use std::time::Duration;
+
 use image::RgbaImage;
 use tauri::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
 use xcap::Monitor;
@@ -35,7 +37,15 @@ fn describe(monitor: &Monitor) -> Result<Screen, xcap::XCapError> {
 pub fn capture(id: u32) -> Option<RgbaImage> {
     let monitors = Monitor::all().ok()?;
     let monitor = monitors.iter().find(|m| m.id().is_ok_and(|found| found == id))?;
-    monitor.capture_image().ok()
+    // The system sometimes refuses once, for instance while windows change.
+    for _ in 0..3 {
+        match monitor.capture_image() {
+            Ok(image) => return Some(image),
+            Err(error) => eprintln!("could not take a picture of the screen: {error}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
 }
 
 /// Moves a window to a spot given in system units.

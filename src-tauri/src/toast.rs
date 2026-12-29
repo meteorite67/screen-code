@@ -22,6 +22,8 @@ static LATEST: AtomicU32 = AtomicU32::new(0);
 struct Note<'a> {
     text: String,
     format: &'a str,
+    /// Read from the number printed by the barcode, not from its bars.
+    printed: bool,
     copied: bool,
 }
 
@@ -66,7 +68,7 @@ pub fn show(app: &AppHandle, screen: &Screen, spot: (f64, f64), code: &Code, cop
         screens::place(&window, x, y, width, height)?;
         // The page only has room for the start of a long text.
         let text = code.text.chars().take(200).collect();
-        window.emit_to(LABEL, "note", Note { text, format: &code.format, copied })?;
+        window.emit_to(LABEL, "note", Note { text, format: &code.format, printed: code.printed, copied })?;
         window.show()
     });
     if let Err(error) = result {

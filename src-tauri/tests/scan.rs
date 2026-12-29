@@ -1,7 +1,7 @@
 //! Draws real codes onto pretend screens and checks that a click reads them.
 
 use image::{imageops, GrayImage, Luma, Rgba, RgbaImage};
-use screen_code::scan::{find_all, read_at};
+use screen_code::scan::{find_all, prepare, read_at};
 use zxingcpp::BarcodeFormat as F;
 
 const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
@@ -258,6 +258,65 @@ fn reads_large_blurred_barcodes() {
     photo = imageops::blur(&photo, 8.0);
     add_noise(&mut photo, 10);
     assert_middle_reads(&photo, "4006381333931");
+}
+
+/// A barcode with its number printed below it, as on a product.
+fn label(text: &str) -> GrayImage {
+    let options = zxingcpp::write().scale(5).add_quiet_zones(true).add_hrt(true);
+    let picture = zxingcpp::create(F::EAN13).from_str(text).and_then(|code| code.to_image_with(&options)).unwrap();
+    GrayImage::from_raw(picture.width() as u32, picture.height() as u32, picture.data()).unwrap()
+}
+
+/// Makes the bars of a label unreadable, but leaves its number alone.
+fn ruin_bars(label: &mut GrayImage) {
+    // The number starts at about 87% of the height.
+    let bars = label.height() * 43 / 50;
+    let smudged = imageops::blur(label, 11.0);
+    for y in 0..bars {
+        for x in 0..label.width() {
+            label.put_pixel(x, y, *smudged.get_pixel(x, y));
+        }
+    }
+}
+
+#[test]
+fn reads_the_printed_number_when_the_bars_are_ruined() {
+    prepare();
+    let mut ruined = label("4006381333931");
+    ruin_bars(&mut ruined);
+    let mut s = screen();
+    let (x, y) = paste(&mut s, &ruined, 300, 200);
+    let code = read_at(&s, x, y).expect("the printed number");
+    assert_eq!((code.text.as_str(), code.printed), ("4006381333931", true));
+
+    let mut s = screen();
+    let (x, y) = paste(&mut s, &imageops::rotate180(&ruined), 300, 200);
+    assert_eq!(read_at(&s, x, y).expect("upside down").text, "4006381333931");
+}
+
+#[test]
+fn a_printed_number_belongs_only_to_its_own_bars() {
+    prepare();
+    // Two labels, one above the other. The top one has lost its number too.
+    let mut top = label("4006381333931");
+    ruin_bars(&mut top);
+    let height = top.height();
+    for y in height * 43 / 50..height {
+        for x in 0..top.width() {
+            top.put_pixel(x, y, Luma([255]));
+        }
+    }
+    let mut s = screen();
+    let click = paste(&mut s, &top, 300, 100);
+    paste(&mut s, &label("9780201379624"), 300, 100 + height);
+    assert_eq!(read_at(&s, click.0, click.1), None);
+
+    // A QR code nobody can read, just above a product number.
+    let mut s = screen();
+    let qr = imageops::blur(&draw(F::QRCode, "unreadable", 8), 12.0);
+    let click = paste(&mut s, &qr, 320, 100);
+    paste(&mut s, &label("9780201379624"), 300, 100 + qr.height());
+    assert_eq!(read_at(&s, click.0, click.1), None);
 }
 
 /// Copying a wrong number is worse than copying nothing.

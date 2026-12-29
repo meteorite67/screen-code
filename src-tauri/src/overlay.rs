@@ -36,6 +36,7 @@ pub fn prepare(app: &AppHandle) {
             }
         }
         toast::prepare(&app);
+        scan::prepare();
     });
 }
 

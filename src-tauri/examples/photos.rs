@@ -1,6 +1,6 @@
 //! Measures how well real photos of codes are read.
 //!
-//!     cargo run --release --example photos -- <list.tsv> [--missed] [--zoom=2]
+//!     cargo run --release --example photos -- <list.tsv> [--missed] [--zoom=2] [--at-once=4]
 //!
 //! Each line of the list is: group, picture, x, y, expected text. The click
 //! position is a fraction of the picture; the text may be empty if unknown.
@@ -22,20 +22,26 @@ const VIEWER: (f64, f64) = (2000.0, 1500.0);
 struct Score {
     total: usize,
     right: usize,
+    /// Of those, read from the printed number.
+    printed: usize,
     wrong: usize,
     times: Vec<Duration>,
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The first use of the system's text reader can take long; not counted.
+    screen_code::scan::prepare();
     let list = std::fs::read_to_string(&args[0]).expect("list");
     let zoom: f64 = args.iter().find_map(|a| a.strip_prefix("--zoom=")).map_or(1.0, |z| z.parse().expect("zoom"));
+    // One photo at a time gives true timings; more at once is quicker.
+    let at_once: usize = args.iter().find_map(|a| a.strip_prefix("--at-once=")).map_or(1, |n| n.parse().expect("at-once"));
     let show_missed = args.iter().any(|a| a == "--missed");
     let rows: Vec<Vec<&str>> = list.lines().map(|line| line.split('\t').collect()).collect();
     let (next, scores) = (AtomicUsize::new(0), Mutex::new(BTreeMap::<String, Score>::new()));
 
     std::thread::scope(|threads| {
-        for _ in 0..4 {
+        for _ in 0..at_once {
             threads.spawn(|| {
                 while let Some(row) = rows.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let (group, path) = (row[0], row[1]);
@@ -55,7 +61,10 @@ fn main() {
                     score.total += 1;
                     score.times.push(took);
                     match found {
-                        Some(code) if expected.is_empty() || same(&code.text, expected) => score.right += 1,
+                        Some(code) if expected.is_empty() || same(&code.text, expected) => {
+                            score.right += 1;
+                            score.printed += code.printed as usize;
+                        }
                         Some(code) => {
                             score.wrong += 1;
                             println!("WRONG {path}: {} {:?}, expected {expected:?}", code.format, code.text);
@@ -68,13 +77,14 @@ fn main() {
         }
     });
 
-    println!("{:<18}{:>7}{:>7}{:>7}{:>8}{:>9}{:>9}", "group", "photos", "read", "wrong", "read %", "typical", "slowest");
+    println!("{:<18}{:>7}{:>7}{:>9}{:>7}{:>8}{:>9}{:>9}", "group", "photos", "read", "by text", "wrong", "read %", "typical", "slowest");
     let mut all = Score::default();
     for (group, mut score) in scores.into_inner().unwrap() {
         line(&group, &mut score);
         all.total += score.total;
         all.right += score.right;
         all.wrong += score.wrong;
+        all.printed += score.printed;
         all.times.append(&mut score.times);
     }
     line("ALL", &mut all);
@@ -83,9 +93,10 @@ fn main() {
 fn line(name: &str, s: &mut Score) {
     s.times.sort();
     println!(
-        "{name:<18}{:>7}{:>7}{:>7}{:>7.1}%{:>6} ms{:>6} ms",
+        "{name:<18}{:>7}{:>7}{:>9}{:>7}{:>7.1}%{:>6} ms{:>6} ms",
         s.total,
         s.right,
+        s.printed,
         s.wrong,
         100.0 * s.right as f64 / s.total as f64,
         s.times[s.times.len() / 2].as_millis(),

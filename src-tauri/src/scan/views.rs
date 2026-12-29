@@ -123,12 +123,16 @@ impl<'a> Area<'a> {
         self.far.wide.get_or_init(|| self.widest().resized(0.5, 0.5))
     }
 
+    /// The area with the bars nearest the click standing upright.
+    pub fn upright(&self, far: bool) -> &Sheet {
+        let (base, wide) = if far { (&self.far, self.far()) } else { (&self.near, self.wide()) };
+        base.upright.get_or_init(|| wide.upright())
+    }
+
     pub fn look(&self, view: &View) -> (Sheet, Binarizer) {
-        let (base, wide) = if view.far { (&self.far, self.far()) } else { (&self.near, self.wide()) };
+        let wide = if view.far { self.far() } else { self.wide() };
         let mut sheet = match (view.bars, view.reach) {
-            (Some(radius), _) => {
-                base.upright.get_or_init(|| wide.upright()).clone().averaged_along_bars(radius)
-            }
+            (Some(radius), _) => self.upright(view.far).clone().averaged_along_bars(radius),
             (None, WIDE) => wide.clone(),
             (None, WIDEST) => self.widest(),
             (None, reach) => wide.closer(reach),

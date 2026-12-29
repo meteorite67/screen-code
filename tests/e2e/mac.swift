@@ -74,7 +74,7 @@ let before = pb.string(forType: .string)
 win.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps: true); wait(0.8)
 let me = front()
 var failures = 0
-func check(_ ok: Bool, _ what: String) { print(ok ? "PASS" : "FAIL", what); if !ok { failures += 1 } }
+func check(_ ok: Bool, _ what: String) { print(ok ? "PASS" : "FAIL", what); if !ok { failures += 1; shot("failed-\(failures)") } }
 
 for (i, (text, p)) in spots.enumerated() {
     pb.clearContents()
