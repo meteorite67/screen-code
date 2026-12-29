@@ -371,11 +371,14 @@ fn sagging(code: &GrayImage, depth: f32) -> GrayImage {
 
 #[test]
 fn reads_a_qr_code_around_a_bottle() {
-    for depth in [20.0, 28.0, 36.0] {
-        let mut s = screen();
-        let (x, y) = paste(&mut s, &sagging(&draw(F::QRCode, "https://example.com/bottle", 8), depth), 200, 150);
-        let text = read_at(&s, x, y).map(|code| code.text);
-        assert_eq!(text.as_deref(), Some("https://example.com/bottle"), "sagging {depth}");
+    for depth in [20.0, 36.0, 60.0] {
+        let bent = sagging(&draw(F::QRCode, "https://example.com/bottle", 8), depth);
+        for (way, code) in [("standing", imageops::rotate90(&bent)), ("lying", bent)] {
+            let mut s = screen();
+            let (x, y) = paste(&mut s, &code, 200, 150);
+            let text = read_at(&s, x, y).map(|code| code.text);
+            assert_eq!(text.as_deref(), Some("https://example.com/bottle"), "sagging {depth}, {way}");
+        }
     }
 }
 

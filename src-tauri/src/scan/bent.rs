@@ -6,7 +6,6 @@
 //! amounts, until its own error correction says that everything fits.
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use image::GrayImage;
@@ -31,17 +30,26 @@ struct Bend {
     corner: (f32, f32),
 }
 
-/// How many bends to try. On the test photos hardly any code needed more.
-pub const BENDS: usize = 600;
+/// How many slight bends to try. On the test photos hardly any code needed more.
+const SLIGHT_BENDS: usize = 600;
 
 /// Size of the redrawn picture, and how much of it is margin on each side.
 const SIDE: u32 = 480;
 const MARGIN: f32 = 0.22;
 
-/// Reads one of the codes at these corners (on the screen), if one of the bends
-/// numbered by `which` fits it.
-pub fn read(area: &Area, places: &[Corners], which: Range<usize>, done: &AtomicBool) -> Option<Code> {
+fn all() -> &'static [Bend] {
     static ALL: OnceLock<Vec<Bend>> = OnceLock::new();
+    ALL.get_or_init(bends)
+}
+
+/// How many ways there are to bend a code back.
+pub fn count() -> usize {
+    all().len()
+}
+
+/// Reads one of the codes at these corners (on the screen), if one of the bends
+/// numbered by `which` fits it. Gives up as soon as `stop` says so.
+pub fn read(area: &Area, places: &[Corners], which: Range<usize>, stop: impl Fn() -> bool) -> Option<Code> {
     let places: Vec<_> = places
         .iter()
         .map(|corners| {
@@ -49,9 +57,9 @@ pub fn read(area: &Area, places: &[Corners], which: Range<usize>, done: &AtomicB
             (corners, sheet, Homography::from_corners(corners.map(|p| sheet.on_sheet(p))))
         })
         .collect();
-    for bend in &ALL.get_or_init(bends)[which] {
+    for bend in all().get(which).unwrap_or_default() {
         for (corners, sheet, place) in &places {
-            if done.load(Ordering::Relaxed) {
+            if stop() {
                 return None;
             }
             if let Some((format, text)) = decode(&redraw(&sheet.gray, place, *bend)) {
@@ -66,6 +74,7 @@ pub fn read(area: &Area, places: &[Corners], which: Range<usize>, done: &AtomicB
 fn bends() -> Vec<Bend> {
     let steps = |step: f32, most: i32| (-most..=most).map(move |i| i as f32 * step);
     let mut all = Vec::new();
+    // Crumpled paper is bent a little in several ways at once.
     for (across, down) in pairs(steps(0.05, 3)) {
         for (bulge_across, bulge_down) in pairs(steps(0.08, 1)) {
             for corner in pairs(steps(0.06, 2)) {
@@ -78,7 +87,20 @@ fn bends() -> Vec<Bend> {
         bent + (b.corner.0.abs() + b.corner.1.abs()) / 2.0
     };
     all.sort_by(|a, b| amount(a).total_cmp(&amount(b)));
-    all.truncate(BENDS);
+    all.truncate(SLIGHT_BENDS);
+
+    // A bottle bends a code in one direction, but much more. These are few, so
+    // they come right after the slightest ones.
+    let mut strong = Vec::new();
+    for bend in steps(0.05, 11).filter(|bend| bend.abs() > 0.16) {
+        for shift in steps(0.1, 2) {
+            let flat = Bend { across: 0.0, down: 0.0, bulge_across: 0.0, bulge_down: 0.0, corner: (0.0, 0.0) };
+            strong.push(Bend { down: bend, corner: (0.0, shift), ..flat });
+            strong.push(Bend { across: bend, corner: (shift, 0.0), ..flat });
+        }
+    }
+    strong.sort_by(|a, b| amount(a).total_cmp(&amount(b)));
+    all.splice(40..40, strong);
     all
 }
 

@@ -201,7 +201,7 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     for (i, place) in BENT_AFTER.into_iter().enumerate() {
         looks.insert(place, Look::Bent(i * BENT_STEP..(i + 1) * BENT_STEP));
     }
-    looks.extend((0..bent::BENDS).step_by(BENT_STEP).map(|from| Look::Bent(from..from + BENT_STEP)));
+    looks.extend((0..bent::count()).step_by(BENT_STEP).map(|from| Look::Bent(from..(from + BENT_STEP).min(bent::count()))));
 
     // Several threads take the next look from the list until one of them
     // settles the answer, or the list or the time runs out.
@@ -238,7 +238,8 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
                         Look::Bent(which) => {
                             let places = bent_places(&bent.lock().unwrap(), click);
                             if !places.is_empty() && !tally.lock().unwrap().has_code() {
-                                let code = bent::read(&area, &places, which.clone(), &done);
+                                let stop = || done.load(Ordering::Relaxed) || start.elapsed() > TIME_LIMIT;
+                                let code = bent::read(&area, &places, which.clone(), stop);
                                 tally.lock().unwrap().add(Vec::from_iter(code));
                             }
                         }
