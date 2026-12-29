@@ -95,7 +95,7 @@ pub fn show(app: &AppHandle) {
             None => WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
                 .title("Screen Code")
                 // Room for the permission note only when it is needed.
-                .inner_size(460.0, if platform::may_capture() { 300.0 } else { 460.0 })
+                .inner_size(460.0, if platform::may_capture() { 340.0 } else { 500.0 })
                 .resizable(false)
                 .maximizable(false)
                 .center()
@@ -106,6 +106,14 @@ pub fn show(app: &AppHandle) {
             Err(error) => eprintln!("could not open settings: {error}"),
         }
     });
+}
+
+/// Gets the window out of the way: it could be covering the code, and would
+/// otherwise come to the front each time picking ends.
+pub fn hide(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.hide();
+    }
 }
 
 #[tauri::command(async)]

@@ -1,0 +1,280 @@
+//! Finding and reading codes in a picture of the screen.
+//!
+//! This module knows nothing about windows, shortcuts or the clipboard, so it
+//! can be tested with plain images.
+
+mod sheet;
+mod tally;
+mod views;
+#[cfg(target_os = "macos")]
+mod vision;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use image::RgbaImage;
+use serde::Serialize;
+use zxingcpp::{BarcodeFormat, Binarizer, ContentType, ImageFormat, ImageView, TextMode};
+
+use sheet::Sheet;
+use tally::Tally;
+use views::{Area, View, VIEWS};
+
+/// Every format we look for. Left out on purpose: film-edge codes and the
+/// 2- and 5-digit EAN add-ons, which mostly turn up as false hits in normal text.
+const FORMATS: &[BarcodeFormat] = &[
+    BarcodeFormat::EAN13,
+    BarcodeFormat::EAN8,
+    BarcodeFormat::UPCA,
+    BarcodeFormat::UPCE,
+    BarcodeFormat::Code128,
+    BarcodeFormat::Code39,
+    BarcodeFormat::Code93,
+    BarcodeFormat::Codabar,
+    BarcodeFormat::ITF,
+    BarcodeFormat::DataBar,
+    BarcodeFormat::QRCode,
+    BarcodeFormat::MicroQRCode,
+    BarcodeFormat::RMQRCode,
+    BarcodeFormat::DataMatrix,
+    BarcodeFormat::Aztec,
+    BarcodeFormat::PDF417,
+    BarcodeFormat::MaxiCode,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Code {
+    pub text: String,
+    pub format: String,
+    /// Corners in image pixels, clockwise from the code's own top left.
+    pub corners: [Point; 4],
+}
+
+impl Code {
+    /// Distance in pixels from a point to the code; 0 when the point is on it.
+    pub fn distance(&self, p: Point) -> f32 {
+        if inside(&self.corners, p) {
+            return 0.0;
+        }
+        (0..4)
+            .map(|i| segment_distance(self.corners[i], self.corners[(i + 1) % 4], p))
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// The longest side, used to judge what counts as "clicking on" the code.
+    fn size(&self) -> f32 {
+        (0..4)
+            .map(|i| length(self.corners[i], self.corners[(i + 1) % 4]))
+            .fold(0.0, f32::max)
+    }
+
+    /// Near enough to be the code the user meant. Clicks can be a little off,
+    /// and a barcode may be reported as a strip thinner than it looks.
+    fn is_hit(&self, p: Point) -> bool {
+        self.distance(p) <= (self.size() * 0.2).max(24.0)
+    }
+
+    /// Whether the format has strong error correction, so that anything read
+    /// from it is right. That is every 2D format.
+    fn proves_itself(&self) -> bool {
+        ["QR", "Data Matrix", "Aztec", "PDF417", "MaxiCode"].iter().any(|name| self.format.contains(name))
+    }
+
+    fn middle(&self) -> Point {
+        let sum = |pick: fn(&Point) -> f32| self.corners.iter().map(pick).sum::<f32>() / 4.0;
+        Point { x: sum(|p| p.x), y: sum(|p| p.y) }
+    }
+}
+
+/// The codes that are easy to find. Used to outline codes for the user; a code
+/// that is not outlined may still be readable once it is clicked.
+pub fn find_all(image: &RgbaImage) -> Vec<Code> {
+    let sheet = Sheet::whole(image);
+    let half = sheet.resized(0.5, 0.5);
+    let mut found: Vec<Code> = Vec::new();
+    let mut add = |codes: Vec<Code>| {
+        for code in codes {
+            if found.iter().all(|other| other.distance(code.middle()) > 0.0) {
+                found.push(code);
+            }
+        }
+    };
+    std::thread::scope(|threads| {
+        let whole = threads.spawn(|| read(&sheet, Binarizer::LocalAverage));
+        let smaller = threads.spawn(|| read(&half, Binarizer::LocalAverage));
+        #[cfg(target_os = "macos")]
+        let apple = threads.spawn(|| read_with_apple(&sheet));
+        add(whole.join().unwrap_or_default());
+        add(smaller.join().unwrap_or_default());
+        #[cfg(target_os = "macos")]
+        add(apple.join().unwrap_or_default());
+    });
+    found
+}
+
+/// One piece of work in the search for a clicked code.
+enum Look {
+    Ours(&'static View),
+    #[cfg(target_os = "macos")]
+    AppleWide,
+    #[cfg(target_os = "macos")]
+    AppleWidest,
+}
+
+/// The code the user clicked on, if there is one that can be read for certain.
+pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
+    if x >= image.width() || y >= image.height() {
+        return None;
+    }
+    let click = Point { x: x as f32, y: y as f32 };
+    let area = Area::new(image, click);
+    let tally = Mutex::new(Tally::new(click));
+
+    let looks: Vec<Look> = [
+        #[cfg(target_os = "macos")]
+        Look::AppleWide,
+        #[cfg(target_os = "macos")]
+        Look::AppleWidest,
+    ]
+    .into_iter()
+    .chain(VIEWS.iter().map(Look::Ours))
+    .collect();
+
+    // Several threads take the next look from the list until one of them
+    // settles the answer or the list runs out.
+    let next = AtomicUsize::new(0);
+    let done = AtomicBool::new(false);
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 12);
+    std::thread::scope(|threads| {
+        for _ in 0..workers {
+            threads.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let Some(look) = looks.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    match look {
+                        Look::Ours(view) => {
+                            let (sheet, limit) = area.look(view);
+                            let codes = read(&sheet, limit);
+                            tally.lock().unwrap().add(codes);
+                        }
+                        #[cfg(target_os = "macos")]
+                        Look::AppleWide => {
+                            let codes = read_with_apple(area.wide());
+                            tally.lock().unwrap().add_trusted(codes);
+                        }
+                        #[cfg(target_os = "macos")]
+                        Look::AppleWidest => {
+                            let codes = read_with_apple(&area.widest());
+                            tally.lock().unwrap().add_trusted(codes);
+                        }
+                    }
+                    if tally.lock().unwrap().is_settled() {
+                        done.store(true, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    let tally = tally.into_inner().unwrap();
+    tally.answer()
+}
+
+fn read(sheet: &Sheet, limit: Binarizer) -> Vec<Code> {
+    let gray = &sheet.gray;
+    let Ok(view) = ImageView::from_slice(gray.as_raw(), gray.width(), gray.height(), ImageFormat::Lum)
+    else {
+        return Vec::new();
+    };
+    zxingcpp::read()
+        .formats(FORMATS)
+        .try_harder(true)
+        .try_rotate(true)
+        .try_invert(true)
+        .try_downscale(true)
+        .binarizer(limit)
+        .text_mode(TextMode::Plain)
+        .from(view)
+        .unwrap_or_default()
+        .iter()
+        .filter(|barcode| barcode.is_valid())
+        .map(|barcode| {
+            let p = barcode.position();
+            let (format, text) = contents(barcode);
+            let corners = [p.top_left, p.top_right, p.bottom_right, p.bottom_left]
+                .map(|p| sheet.on_screen(Point { x: p.x as f32, y: p.y as f32 }));
+            Code { text, format, corners }
+        })
+        .filter(|code| !code.text.is_empty())
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn read_with_apple(sheet: &Sheet) -> Vec<Code> {
+    vision::read(&sheet.gray)
+        .into_iter()
+        .map(|found| {
+            let (format, text) = as_printed(found.format.into(), found.text);
+            Code { text, format, corners: found.corners.map(|p| sheet.on_screen(p)) }
+        })
+        .collect()
+}
+
+/// The code's format name and its text, matching what is printed on the label.
+///
+/// Codes that hold raw bytes rather than text are given as hexadecimal, since
+/// the clipboard needs text.
+fn contents(barcode: &zxingcpp::Barcode) -> (String, String) {
+    let format = barcode.format();
+    let bytes = barcode.bytes();
+    if barcode.content_type() == ContentType::Binary || bytes.contains(&0) {
+        return (format.to_string(), bytes.iter().map(|b| format!("{b:02X}")).collect());
+    }
+
+    // Reported in a long form; the label shows the 8 short digits.
+    if format == BarcodeFormat::UPCE {
+        let printed = barcode.extra_with_key("UPCE");
+        if !printed.is_empty() {
+            return (format.to_string(), printed);
+        }
+    }
+    as_printed(format.to_string(), barcode.text())
+}
+
+/// A UPC-A label is an EAN-13 starting with 0, and prints only 12 digits.
+fn as_printed(format: String, text: String) -> (String, String) {
+    if matches!(format.as_str(), "EAN-13" | "UPC-A") && text.len() == 13 && text.starts_with('0') {
+        return ("UPC-A".into(), text[1..].to_owned());
+    }
+    (format, text)
+}
+
+fn length(a: Point, b: Point) -> f32 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+fn inside(corners: &[Point; 4], p: Point) -> bool {
+    let mut positive = false;
+    let mut negative = false;
+    for i in 0..4 {
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        positive |= cross > 0.0;
+        negative |= cross < 0.0;
+    }
+    !(positive && negative)
+}
+
+fn segment_distance(a: Point, b: Point, p: Point) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let squared = dx * dx + dy * dy;
+    if squared == 0.0 {
+        return length(a, p);
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / squared).clamp(0.0, 1.0);
+    length(Point { x: a.x + t * dx, y: a.y + t * dy }, p)
+}

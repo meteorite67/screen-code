@@ -2,8 +2,8 @@
 
 #[cfg(target_os = "macos")]
 pub use mac::*;
-#[cfg(not(target_os = "macos"))]
-pub use other::*;
+#[cfg(windows)]
+pub use win::*;
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -73,21 +73,37 @@ mod mac {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod other {
+#[cfg(windows)]
+mod win {
     use tauri::{AppHandle, WebviewWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+    };
 
-    /// Windows goes back to the previous window by itself.
-    pub struct FrontApp;
+    /// The window the user was in, as a number so it can move between threads.
+    pub struct FrontApp(isize);
 
     pub fn may_capture() -> bool {
         true
     }
     pub fn ask_to_capture() {}
     pub fn open_capture_settings() {}
+
     pub fn front_app() -> Option<FrontApp> {
-        None
+        let mut process = 0;
+        // SAFETY: a null or stale window is allowed, and gives process 0.
+        let window = unsafe {
+            let window = GetForegroundWindow();
+            GetWindowThreadProcessId(window, &mut process);
+            window
+        };
+        (process != 0 && process != std::process::id()).then_some(FrontApp(window as isize))
     }
-    pub fn return_to(_: &AppHandle, _: FrontApp) {}
+
+    pub fn return_to(_: &AppHandle, front: FrontApp) {
+        // SAFETY: does nothing if the window has closed since.
+        unsafe { SetForegroundWindow(front.0 as _) };
+    }
+
     pub fn float_above_everything(_: &WebviewWindow) {}
 }

@@ -46,7 +46,7 @@ document.addEventListener("mousedown", async (event) => {
   }).catch(() => false);
   busy = false;
   document.body.classList.remove("reading");
-  if (!found) say("No code there. Click right on a code, or press Esc.", true);
+  if (!found) say("No code read there. If it is small or blurry, press Esc, zoom in on it and try again.", true);
 });
 
 document.addEventListener("keydown", (event) => {

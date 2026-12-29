@@ -82,9 +82,9 @@ fn open(app: &AppHandle) {
     if state.active.swap(true, Ordering::SeqCst) {
         return;
     }
-    toast::hide(app);
-
     *state.previous.lock().unwrap() = platform::front_app();
+    toast::hide(app);
+    settings::hide(app);
     let found = screens::all();
     *state.screens.lock().unwrap() = found.clone();
 
@@ -164,6 +164,10 @@ pub fn pick(app: AppHandle, window: WebviewWindow, x: f64, y: f64) -> bool {
     let Some(code) = scan::read_at(&image, pixel(x, image.width()), pixel(y, image.height())) else {
         return false;
     };
+    // The user may have cancelled while a difficult photo was being read.
+    if !state.active.load(Ordering::SeqCst) {
+        return false;
+    }
 
     let copied = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(&code.text));
     close(&app);

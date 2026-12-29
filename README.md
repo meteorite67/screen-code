@@ -32,7 +32,19 @@ On a Mac, the app also needs **Screen Recording** permission to see the codes. I
 | 2D | QR Code, Micro QR, rMQR, Data Matrix, Aztec, PDF417, MaxiCode |
 | 1D | EAN-13, EAN-8, UPC-A, UPC-E, Code 128, Code 39, Code 93, Codabar, ITF, GS1 DataBar |
 
-Small, sideways and light-on-dark codes work too. Two things to know about the copied text:
+Small, sideways and light-on-dark codes work too.
+
+### Codes in photos
+
+Codes in photos are often tilted, curved, blurred, scratched, or lost in shadow and glare. Screen Code looks at the spot you clicked in many different ways (sharpened, evened out, straightened, stretched, averaged along the bars) and compares what it finds.
+
+A blurred barcode can look like a different valid number, so a barcode is only copied when several of those ways agree. If they do not, you are asked to try again rather than given a guess.
+
+On 569 difficult photos that were not used to tune it, shown at the size a photo viewer would use, it read 87% on a Mac and 83% on Windows, with no wrong answers. Macs do better because Apple's own code reader helps out there; the biggest difference is in badly damaged and strongly curved QR codes. The photos came from public test collections, including [BoofCV's](https://boofcv.org/index.php?title=Performance:QrCode), and are not part of this repository.
+
+If a code is not read, zoom in on the photo so the code is larger, keep all of it on the screen, and try again.
+
+### The copied text
 
 - UPC barcodes are copied with the digits printed on the label (12 for UPC-A, 8 for UPC-E).
 - Codes that hold raw bytes instead of text are copied as hexadecimal.
@@ -50,7 +62,8 @@ npm run build   # make the app and installer
 
 | Where | What |
 | --- | --- |
-| `src-tauri/src/scan.rs` | Finds and reads codes in a picture. Knows nothing about windows. |
+| `src-tauri/src/scan/` | Finds and reads codes in a picture. Knows nothing about windows. |
+| `src-tauri/examples/photos.rs` | Measures how many of your own test photos are read. |
 | `src-tauri/src/overlay.rs` | The layer you click on. |
 | `src-tauri/src/toast.rs` | The "Copied" note. |
 | `src-tauri/src/settings.rs` | The shortcut and the settings window. |
@@ -60,7 +73,7 @@ npm run build   # make the app and installer
 
 ## Thanks
 
-Codes are read by [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) (Apache 2.0). The app is built with [Tauri](https://tauri.app).
+Codes are read by [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) (Apache 2.0), with Apple's Vision framework as a second reader on a Mac. The app is built with [Tauri](https://tauri.app).
 
 ## License
 
