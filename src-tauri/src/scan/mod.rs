@@ -4,8 +4,14 @@
 //! can be tested with plain images.
 
 mod bent;
+mod boxed;
+mod closer;
+mod find;
+mod locate;
 mod printed;
+mod second;
 mod sheet;
+mod stop;
 mod tally;
 mod views;
 #[cfg(target_os = "macos")]
@@ -19,15 +25,18 @@ use windows_text as text;
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use image::{GrayImage, RgbaImage};
 use serde::Serialize;
 use zxingcpp::{BarcodeFormat, Binarizer, ContentType, ImageFormat, ImageView, TextMode};
 
+pub use boxed::{read_in, Rectangle};
+pub use find::{find_all, point_out, Outline};
 use printed::Printed;
 use sheet::Sheet;
+pub use stop::Stop;
 use tally::Tally;
 use views::{Area, View, VIEWS};
 
@@ -119,32 +128,6 @@ impl Code {
     }
 }
 
-/// The codes that are easy to find. Used to outline codes for the user; a code
-/// that is not outlined may still be readable once it is clicked.
-pub fn find_all(image: &RgbaImage) -> Vec<Code> {
-    let sheet = Sheet::whole(image);
-    let half = sheet.resized(0.5, 0.5);
-    let mut found: Vec<Code> = Vec::new();
-    let mut add = |codes: Vec<Code>| {
-        for code in codes {
-            if found.iter().all(|other| other.distance(code.middle()) > 0.0) {
-                found.push(code);
-            }
-        }
-    };
-    std::thread::scope(|threads| {
-        let whole = threads.spawn(|| read(&sheet, Binarizer::LocalAverage));
-        let smaller = threads.spawn(|| read(&half, Binarizer::LocalAverage));
-        #[cfg(target_os = "macos")]
-        let apple = threads.spawn(|| read_with_apple(&sheet));
-        add(whole.join().unwrap_or_default());
-        add(smaller.join().unwrap_or_default());
-        #[cfg(target_os = "macos")]
-        add(apple.join().unwrap_or_default());
-    });
-    found
-}
-
 /// No new look is started after this long, so that a click is always answered
 /// soon, even on a slow computer.
 const TIME_LIMIT: Duration = Duration::from_secs(4);
@@ -155,6 +138,10 @@ const TEXT_TIME_LIMIT: Duration = Duration::from_secs(10);
 /// How many looks come before reading the printed number.
 const TEXT_AFTER: usize = 22;
 
+/// How many looks come before the closer ones, and at how many places at most.
+const CLOSER_AFTER: usize = 8;
+const CLOSER_PLACES: usize = 3;
+
 /// How many QR codes that make no sense are looked into. Most are the same code
 /// with its corners placed a little differently.
 const BENT_PLACES: usize = 6;
@@ -162,6 +149,9 @@ const BENT_PLACES: usize = 6;
 /// Which looks are for the likeliest bends, and how many bends make up a look.
 const BENT_AFTER: [usize; 5] = [10, 13, 16, 19, 22];
 const BENT_STEP: usize = 20;
+
+/// Which looks are for the second reader. The first is a quick one.
+const SECOND_AFTER: [usize; 3] = [12, 20, 24];
 
 /// One piece of work in the search for a clicked code.
 enum Look {
@@ -172,16 +162,28 @@ enum Look {
     AppleWidest,
     /// The printed number, near or from twice as far.
     Text { far: bool },
+    /// Something at the click that looks like a code, cut out in one of the ways.
+    Closer { place: usize, way: usize },
+    /// What the second reader makes of it.
+    Second { thorough: bool, far: bool },
     /// QR codes that make no sense, bent back in some of the possible ways.
     Bent(Range<usize>),
 }
 
 /// The code the user clicked on, if there is one that can be read for certain.
 pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
+    read_at_until(image, x, y, &Stop::default())
+}
+
+/// The same, unless it is stopped before that.
+pub fn read_at_until(image: &RgbaImage, x: u32, y: u32, stop: &Stop) -> Option<Code> {
     if x >= image.width() || y >= image.height() {
         return None;
     }
-    let click = Point { x: x as f32, y: y as f32 };
+    search(image, Point { x: x as f32, y: y as f32 }, TIME_LIMIT, stop)
+}
+
+fn search(image: &RgbaImage, click: Point, time: Duration, stop: &Stop) -> Option<Code> {
     let area = Area::new(image, click);
     let tally = Mutex::new(Tally::new(click));
     let bent = Mutex::new(Vec::new());
@@ -195,6 +197,11 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     .into_iter()
     .chain(VIEWS.iter().map(Look::Ours))
     .collect();
+    // In between the others, as they all wait for the places to be found.
+    for way in 0..closer::WAYS {
+        looks.insert(CLOSER_AFTER + way * 2, Look::Closer { place: 0, way });
+    }
+    looks.extend((1..CLOSER_PLACES).flat_map(|place| (0..closer::WAYS).map(move |way| Look::Closer { place, way })));
     // Reading text is slow, so it waits until the easy codes have been settled.
     for (place, far) in [(TEXT_AFTER, false), (TEXT_AFTER + 1, true)] {
         looks.insert(place, Look::Text { far });
@@ -204,18 +211,21 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     for (i, place) in BENT_AFTER.into_iter().enumerate() {
         looks.insert(place, Look::Bent(i * BENT_STEP..(i + 1) * BENT_STEP));
     }
+    for (place, (thorough, far)) in SECOND_AFTER.into_iter().zip([(false, false), (true, false), (true, true)]) {
+        looks.insert(place, Look::Second { thorough, far });
+    }
     looks.extend((0..bent::count()).step_by(BENT_STEP).map(|from| Look::Bent(from..(from + BENT_STEP).min(bent::count()))));
 
     // Several threads take the next look from the list until one of them
     // settles the answer, or the list or the time runs out.
     let start = Instant::now();
     let next = AtomicUsize::new(0);
-    let done = Arc::new(AtomicBool::new(false));
+    let done = stop.flag();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 12);
     std::thread::scope(|threads| {
         for _ in 0..workers {
             threads.spawn(|| {
-                while !done.load(Ordering::Relaxed) && start.elapsed() < TIME_LIMIT {
+                while !done.load(Ordering::Relaxed) && start.elapsed() < time {
                     let Some(look) = looks.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
                     match look {
                         Look::Ours(view) => {
@@ -224,6 +234,14 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
                             tally.lock().unwrap().add(codes);
                             bent.lock().unwrap().extend(unclear);
                         }
+                        Look::Closer { place, way } => {
+                            if let Some(place) = area.places().get(*place) {
+                                let (sheet, limit) = closer::look(area.widest(), place, *way);
+                                let (codes, unclear) = read_and_note(&sheet, limit);
+                                tally.lock().unwrap().add(codes);
+                                bent.lock().unwrap().extend(unclear);
+                            }
+                        }
                         Look::Text { far } => {
                             // On a thread of its own, as nothing should wait for it
                             // once the code is read or the time is up.
@@ -231,21 +249,25 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
                             // A page of text can pass for bars from afar, but not close up.
                             let near = area.upright(false);
                             let on_bars = near.shows_bars() && near.bars().is_some();
-                            let limit = if on_bars { TEXT_TIME_LIMIT } else { TIME_LIMIT };
-                            let (send, receive) = mpsc::channel();
+                            let limit = if on_bars { TEXT_TIME_LIMIT.min(time * 3) } else { time };
                             let finished = done.clone();
-                            std::thread::spawn(move || send.send(read_printed(&sheet, &finished)));
-                            while !done.load(Ordering::Relaxed) && start.elapsed() < limit {
-                                if let Ok(printed) = receive.recv_timeout(Duration::from_millis(10)) {
-                                    tally.lock().unwrap().add_printed(printed);
-                                    break;
-                                }
+                            let printed = on_its_own(move || read_printed(&sheet, &finished), || done.load(Ordering::Relaxed) || start.elapsed() > limit);
+                            if let Some(printed) = printed {
+                                tally.lock().unwrap().add_printed(printed);
+                            }
+                        }
+                        Look::Second { thorough, far } => {
+                            if !tally.lock().unwrap().has_code() {
+                                let sheet = if *far { area.widest() } else { area.wide() }.clone();
+                                let thorough = *thorough;
+                                let opinions = on_its_own(move || second::read(&sheet, thorough), || done.load(Ordering::Relaxed) || start.elapsed() > time);
+                                tally.lock().unwrap().add_opinions(opinions.unwrap_or_default());
                             }
                         }
                         Look::Bent(which) => {
                             let places = bent_places(&bent.lock().unwrap(), click);
                             if !places.is_empty() && !tally.lock().unwrap().has_code() {
-                                let stop = || done.load(Ordering::Relaxed) || start.elapsed() > TIME_LIMIT;
+                                let stop = || done.load(Ordering::Relaxed) || start.elapsed() > time;
                                 let code = bent::read(&area, &places, which.clone(), stop);
                                 tally.lock().unwrap().add(Vec::from_iter(code));
                             }
@@ -257,7 +279,7 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
                         }
                         #[cfg(target_os = "macos")]
                         Look::AppleWidest => {
-                            let codes = read_with_apple(&area.widest());
+                            let codes = read_with_apple(area.widest());
                             tally.lock().unwrap().add_trusted(codes);
                         }
                     }
@@ -272,6 +294,22 @@ pub fn read_at(image: &RgbaImage, x: u32, y: u32) -> Option<Code> {
     done.store(true, Ordering::Relaxed);
     let tally = tally.into_inner().unwrap();
     tally.answer()
+}
+
+/// Does work that cannot be interrupted on a thread of its own, so that nothing
+/// has to wait for it once it is no longer wanted, and nothing else is lost if
+/// it fails.
+fn on_its_own<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, is_unwanted: impl Fn() -> bool) -> Option<T> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || send.send(work()));
+    while !is_unwanted() {
+        match receive.recv_timeout(Duration::from_millis(10)) {
+            Ok(result) => return Some(result),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    None
 }
 
 /// Which of the QR codes that make no sense may be the clicked one, each once.

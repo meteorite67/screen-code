@@ -318,11 +318,27 @@ fn reads_the_printed_number_when_the_bars_are_ruined() {
     }
 }
 
+/// Puts bars of one width in place of those that say something.
+fn replace_bars(label: &mut GrayImage) {
+    let bars = label.height() * 22 / 25;
+    let ink = |x: u32| (0..bars).any(|y| label.get_pixel(x, y)[0] < 100);
+    let (first, last) = ((0..label.width()).find(|x| ink(*x)).unwrap(), (0..label.width()).rfind(|x| ink(*x)).unwrap());
+    let top = (0..bars).find(|y| (first..last).any(|x| label.get_pixel(x, *y)[0] < 100)).unwrap();
+    for y in top..bars {
+        for x in first..=last {
+            let v = if (x - first) % 12 < 6 { 30 } else { 255 };
+            if label.get_pixel(x, y)[0] < 100 || y < bars * 9 / 10 {
+                label.put_pixel(x, y, Luma([v]));
+            }
+        }
+    }
+}
+
 #[test]
 fn printed_text_without_a_check_digit_is_marked_as_such() {
     prepare();
     let read = |mut label: GrayImage| {
-        ruin_bars(&mut label, 5.0);
+        replace_bars(&mut label);
         let mut s = screen();
         let (x, y) = paste(&mut s, &label, 300, 200);
         read_at(&s, x, y)
@@ -390,7 +406,8 @@ fn never_guesses_a_barcode_that_is_too_blurred() {
             let mut photo = imageops::blur(&photo_of(&draw(F::EAN13, text, 4), |x, y| (x, y)), blur);
             add_noise(&mut photo, 10);
             if let Some(code) = read_at(&photo, 800, 500) {
-                assert_eq!(code.text, text.trim_start_matches('0'), "blur {blur}");
+                // A UPC-A is an EAN-13 with a 0 in front, which is not printed.
+                assert_eq!(code.text, text.strip_prefix('0').unwrap_or(text), "blur {blur}");
             }
         }
     }

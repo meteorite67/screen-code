@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use image::RgbaImage;
 use zxingcpp::Binarizer;
 
+use super::locate::{self, Place};
 use super::sheet::Sheet;
 use super::{Corners, Point};
 
@@ -98,6 +99,8 @@ pub struct Area<'a> {
     click: Point,
     near: Base,
     far: Base,
+    widest: OnceLock<Sheet>,
+    places: OnceLock<Vec<Place>>,
 }
 
 #[derive(Default)]
@@ -108,15 +111,21 @@ struct Base {
 
 impl<'a> Area<'a> {
     pub fn new(screen: &'a RgbaImage, click: Point) -> Self {
-        Self { screen, click, near: Base::default(), far: Base::default() }
+        Self { screen, click, near: Base::default(), far: Base::default(), widest: OnceLock::new(), places: OnceLock::new() }
     }
 
     pub fn wide(&self) -> &Sheet {
         self.near.wide.get_or_init(|| Sheet::around(self.screen, self.click, WIDE))
     }
 
-    pub fn widest(&self) -> Sheet {
-        Sheet::around(self.screen, self.click, WIDEST)
+    pub fn widest(&self) -> &Sheet {
+        self.widest.get_or_init(|| Sheet::around(self.screen, self.click, WIDEST))
+    }
+
+    /// What looks like a code at the click, the likeliest first, in pixels of
+    /// the widest sheet.
+    pub fn places(&self) -> &[Place] {
+        self.places.get_or_init(|| locate::near(&self.widest().gray, self.widest().focus()))
     }
 
     /// The sheet to look at a code on: the sharper one, if all of it is there.
@@ -144,7 +153,7 @@ impl<'a> Area<'a> {
         let mut sheet = match (view.bars, view.reach) {
             (Some(radius), _) => self.upright(view.far).clone().averaged_along_bars(radius),
             (None, WIDE) => wide.clone(),
-            (None, WIDEST) => self.widest(),
+            (None, WIDEST) => self.widest().clone(),
             (None, reach) => wide.closer(reach),
         };
         if view.size != (1.0, 1.0) {

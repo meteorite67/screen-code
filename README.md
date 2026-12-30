@@ -8,8 +8,8 @@ Works on Mac and Windows. Everything happens on your computer; nothing is upload
 
 ## Use it
 
-1. Press **Control + Option + C** on a Mac, or **Ctrl + Alt + C** on Windows. The codes on your screen are outlined.
-2. Click a code.
+1. Press **Control + Option + C** on a Mac, or **Ctrl + Alt + C** on Windows. The codes on your screen are outlined. A dashed outline is something that looks like a code but has not been read yet.
+2. Click a code, outlined or not, or drag a box around it. The app searches that spot closely.
 3. Paste.
 
 Press **Esc**, right-click, or press the shortcut again to cancel. You can change the shortcut, and have the app open at login, from its icon in the menu bar (Mac) or notification area (Windows). Opening the app again also shows its settings.
@@ -18,7 +18,7 @@ Press **Esc**, right-click, or press the shortcut again to cancel. You can chang
 
 Download the latest version from [Releases](https://github.com/meteorite67/screen-code/releases): the `.dmg` for Mac or the `.exe` for Windows.
 
-These downloads are not yet signed with Apple or Microsoft, so the first time you open the app:
+The Mac app is signed by its developer but has not been checked by Apple, and the Windows app is not signed. So the first time you open the app:
 
 - **Mac:** open it once, then go to System Settings → Privacy & Security and choose **Open Anyway**.
 - **Windows:** choose **More info → Run anyway**.
@@ -36,7 +36,7 @@ Small, sideways and light-on-dark codes work too.
 
 ### Codes in photos
 
-Codes in photos are often tilted, curved, blurred, scratched, or lost in shadow and glare. Screen Code looks at the spot you clicked in many different ways (sharpened, evened out, straightened, stretched, averaged along the bars) and compares what it finds.
+Codes in photos are often tilted, curved, blurred, scratched, or lost in shadow and glare. Screen Code looks at the spot you clicked in many different ways (sharpened, evened out, straightened, stretched, averaged along the bars) and compares what it finds. If that is not enough, a second reader compares the grey of the whole code with what each possible number would look like.
 
 A blurred barcode can look like a different valid number, so a barcode is only copied when several of those ways agree. If they do not, you are asked to try again rather than given a guess.
 
@@ -49,7 +49,7 @@ QR codes on bottles and crumpled paper are bent back into shape by trying many s
 
 On 569 difficult photos that were not used to tune it, shown at the size a photo viewer would use, it read 92% on a Mac and 87% on Windows, which gets less help from its system. Most of those readings (456 of the 524 on a Mac) could be compared with a known answer or with what Apple's reader sees in the full-size photo, and all of them were right. The photos came from public test collections, including [BoofCV's](https://boofcv.org/index.php?title=Performance:QrCode), and are not part of this repository.
 
-If a code is not read, zoom in on the photo so the code is larger, keep all of it on the screen, and try again. That helps most with dark photos and small codes.
+If a code is not read, drag a box around it. If that does not help, zoom in on the photo so the code is larger, keep all of it on the screen, and try again. That helps most with dark photos and small codes.
 
 ### The copied text
 
@@ -71,6 +71,7 @@ npm run build   # make the app and installer
 | --- | --- |
 | `src-tauri/src/scan/` | Finds and reads codes in a picture. Knows nothing about windows. |
 | `src-tauri/examples/photos.rs` | Measures how many of your own test photos are read. |
+| `src-tauri/examples/hard/` | Makes up hard photos of codes, with their answers, to measure that with. |
 | `src-tauri/src/overlay.rs` | The layer you click on. |
 | `src-tauri/src/toast.rs` | The "Copied" note. |
 | `src-tauri/src/settings.rs` | The shortcut and the settings window. |
@@ -80,7 +81,9 @@ npm run build   # make the app and installer
 
 ## Thanks
 
-Codes are read by [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) (Apache 2.0), with Apple's Vision framework as a second reader on a Mac. The app is built with [Tauri](https://tauri.app).
+The licenses of the code readers are in [`licenses/`](licenses).
+
+Codes are read by [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) (Apache 2.0), with [tapirscan](https://github.com/kleinicke/tapirscan) by Florian Nick (MIT) for the difficult ones, and Apple's Vision framework as another reader on a Mac. The app is built with [Tauri](https://tauri.app).
 
 ## License
 

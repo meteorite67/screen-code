@@ -235,6 +235,9 @@ fn label_text(row: &[&Line], sheet: &Sheet) -> Option<String> {
     if off_center > (line.right - line.left) * 0.15 {
         return None;
     }
+    if is_cut_by_glare(sheet, line, bars.left, bars.right) {
+        return None;
+    }
     // Code 39 is often printed with its start and stop signs, *LIKE-THIS*.
     let text = line.choices.first()?.trim().trim_matches('*').trim();
     // Several words are a description, and an odd letter is a misread one.
@@ -244,8 +247,33 @@ fn label_text(row: &[&Line], sheet: &Sheet) -> Option<String> {
     let digits = text.chars().filter(char::is_ascii_digit).count();
     // A product number would have been recognised, so this one has a mistake.
     let letters = text.chars().filter(char::is_ascii_alphabetic).count();
-    let failed_number = classify(&groups(text)).is_some() || ((11..=15).contains(&digits) && letters <= 2);
+    // One letter and six digits is half a product number with a misread start.
+    let half = letters == 1 && digits == 6 && text.contains(' ');
+    let failed_number = half || classify(&groups(text)).is_some() || ((11..=15).contains(&digits) && letters <= 2);
     (digits >= 3 && text.len() >= 4 && !text.contains(':') && !failed_number).then(|| text.to_owned())
+}
+
+/// Whether a reflection crosses the text or ends it. What is under it is lost,
+/// and what is left can look like a complete text.
+fn is_cut_by_glare(sheet: &Sheet, line: &Line, left: f32, right: f32) -> bool {
+    let gray = &sheet.gray;
+    let beside = line.height();
+    let across = (left.min(line.left) - beside).max(0.0) as u32..((right.max(line.right) + beside) as u32).min(gray.width());
+    let down = line.top.max(0.0) as u32..(line.bottom as u32).min(gray.height());
+    if across.is_empty() || down.is_empty() {
+        return false;
+    }
+    // The darkest and brightest pixel of every column.
+    let columns: Vec<(u8, u8)> = across
+        .map(|x| down.clone().map(|y| gray.get_pixel(x, y)[0]).fold((255, 0), |(dark, bright), v| (v.min(dark), v.max(bright))))
+        .collect();
+    let mut paper: Vec<u8> = columns.iter().map(|column| column.1).collect();
+    paper.sort_unstable();
+    let paper = paper[paper.len() / 2];
+    // Paper that is itself as bright as can be shows no reflections.
+    let washed_out = |column: &(u8, u8)| column.0 >= 245 && paper < 240;
+    let widest = columns.split(|column| !washed_out(column)).map(<[_]>::len).max().unwrap_or(0);
+    widest as f32 > line.height() * 0.4
 }
 
 /// The line together with short pieces beside it, such as the first digit of
@@ -378,6 +406,8 @@ fn classify_all(groups: &[String]) -> Option<Number> {
         // Its last digit stands apart. If not, it is an EAN-13 with one missing.
         12 if grouped(&[1, 6, 11]) && gaps.contains(&11) => "UPC-A",
         14 if grouped(&[1, 3, 8, 13]) && !gaps.is_empty() => "ITF",
+        // So few digits could be anything without the gap in the middle.
+        8 if gaps == [4] => "EAN-8",
         _ => return None,
     };
     if check_digit_is_right(&digits) {
@@ -427,6 +457,31 @@ mod tests {
         for text in ["5 30930 017491", "530930017491", "8 011 42 115887", "90203 011187590"] {
             assert_eq!(number(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_short_product_number_needs_its_gap() {
+        assert_eq!(number("4133 6212"), Some(Number::Whole("EAN-8", "41336212".into())));
+        for text in ["41336212", "4133 6213", "41 336212"] {
+            assert_eq!(number(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_reflection_over_the_text_is_noticed() {
+        let line = Line { choices: vec!["0044632251".into()], left: 100.0, right: 200.0, top: 40.0, bottom: 60.0 };
+        // Grey paper with some ink, and a bright band from `from` to `to`.
+        let sheet = |paper: u8, from: u32, to: u32| {
+            Sheet::whole(&image::RgbaImage::from_fn(400, 100, |x, _| {
+                let v = if (from..to).contains(&x) { 255 } else if x % 8 < 3 { 40 } else { paper };
+                image::Rgba([v, v, v, 255])
+            }))
+        };
+        assert!(is_cut_by_glare(&sheet(200, 195, 230), &line, 90.0, 300.0));
+        assert!(!is_cut_by_glare(&sheet(200, 0, 0), &line, 90.0, 300.0));
+        // Beyond the bars it does not matter, nor does the white of a clean label.
+        assert!(!is_cut_by_glare(&sheet(200, 340, 400), &line, 90.0, 300.0));
+        assert!(!is_cut_by_glare(&sheet(255, 195, 230), &line, 90.0, 300.0));
     }
 
     #[test]

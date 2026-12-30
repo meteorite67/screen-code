@@ -1,6 +1,6 @@
 {
   "name": "screen-code",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read any barcode or QR code on your screen with a shortcut and a click",
   "scripts": {
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",

@@ -37,6 +37,16 @@ function Click([int]$x, [int]$y) {
   [Native]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40
   [Native]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 }
+function Drag([int]$left, [int]$top, [int]$right, [int]$bottom) {
+  [Windows.Forms.Cursor]::Position = New-Object Drawing.Point $left, $top
+  Pause 80
+  [Native]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Pause 40
+  foreach ($step in 1..10) {
+    [Windows.Forms.Cursor]::Position = New-Object Drawing.Point ($left + ($right - $left) * $step / 10), ($top + ($bottom - $top) * $step / 10)
+    Pause 30
+  }
+  [Native]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
 function Shot([string]$name) {
   $area = [Windows.Forms.SystemInformation]::VirtualScreen
   $picture = New-Object Drawing.Bitmap $area.Width, $area.Height
@@ -98,9 +108,35 @@ foreach ($spot in $spots) {
   $first = $false
 }
 
+# Opens the overlay, does something, and checks what ends up on the clipboard.
+function Expect([string]$text, [string]$what, [scriptblock]$act) {
+  [Windows.Forms.Clipboard]::Clear()
+  Shortcut; Pause 1200
+  & $act
+  $took = Until { [Windows.Forms.Clipboard]::ContainsText() } 6000
+  $got = [Windows.Forms.Clipboard]::GetText()
+  Check ($got -ceq $text) "$what -> '$got' in $took ms"
+  Pause 400
+  Check ((FrontProcess) -eq $PID) "the overlay closed"
+}
+$empty = $box.PointToScreen((New-Object Drawing.Point 880, 20))
+$text, $x, $y = $spots[2]
+$at = $box.PointToScreen((New-Object Drawing.Point ($x / 2), ($y / 2)))
+Expect $text "drew a box" { Drag ($at.X - 60) ($at.Y - 60) ($at.X + 60) ($at.Y + 60) }
+Expect $text "clicked elsewhere while still looking" { Click $empty.X $empty.Y; Pause 300; Click $at.X $at.Y }
+
+# Not seen when the overlay opens; only a click there finds it.
+$blurry = [Drawing.Image]::FromFile((Join-Path $PSScriptRoot "blurry.png"))
+$size = $form.ClientSize
+$box.SizeMode = "Normal"; $box.Image = $blurry
+$form.ClientSize = $blurry.Size; Pause 500
+$at = $box.PointToScreen((New-Object Drawing.Point ($blurry.Width / 2), ($blurry.Height / 2)))
+Expect "LOOK-CLOSER-1" "clicked a blurry code" { Click $at.X $at.Y }
+$box.SizeMode = "StretchImage"; $box.Image = $image
+$form.ClientSize = $size; Pause 500
+
 [Windows.Forms.Clipboard]::SetText("untouched")
 Shortcut; Pause 900
-$empty = $box.PointToScreen((New-Object Drawing.Point 880, 20))
 $clock = [Diagnostics.Stopwatch]::StartNew()
 Click $empty.X $empty.Y; Pause 600
 Shot "3-reading"

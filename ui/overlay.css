@@ -2,6 +2,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
 body {
   cursor: crosshair;
   user-select: none; -webkit-user-select: none;
+  /* A finger draws a box too, instead of scrolling. */
+  touch-action: none;
   /* Never fully clear: macOS lets clicks fall through clear windows. */
   background: rgb(0 0 0 / .14);
 }
@@ -10,11 +12,14 @@ body.reading { background: rgb(0 0 0 / .01); }
 body.reading #outlines, body.reading #hint { visibility: hidden; }
 
 #outlines { position: fixed; inset: 0; width: 100%; height: 100%; }
-#outlines polygon {
-  fill: rgb(94 224 160 / .16);
-  stroke: #5ee0a0; stroke-width: 3px; stroke-linejoin: round;
-  vector-effect: non-scaling-stroke;
-}
+#outlines polygon { stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+#codes polygon { fill: rgb(94 224 160 / .16); stroke: #5ee0a0; stroke-width: 3px; }
+/* Looks like a code, but has not been read. */
+#codes .unread { fill: transparent; stroke: #f0a92e; stroke-width: 2px; stroke-dasharray: 7 6; }
+#frame { fill: rgb(77 163 255 / .1); stroke: #4da3ff; stroke-width: 2px; }
+.searching #frame { animation: searching 1.2s ease-in-out infinite; }
+@keyframes searching { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .searching #frame { animation: none; } }
 
 #hint {
   position: fixed; left: 50%; top: 56px; transform: translateX(-50%);

@@ -23,8 +23,15 @@ let codes: [(String, NSImage)] = [
     ("PDF417 on screen", code("CIPDF417BarcodeGenerator", "PDF417 on screen", 1.5)),
     ("small one", code("CIQRCodeGenerator", "small one", 1)),
 ]
-let W: CGFloat = 900, H: CGFloat = 260
-let win = NSWindow(contentRect: NSRect(x: 40, y: 300, width: W, height: H), styleMask: [.titled], backing: .buffered, defer: false)
+// Not seen when the overlay opens; only a click there finds it.
+let blurry = NSImage(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("blurry.png"))!
+let pixels = blurry.representations[0]
+let scale = NSScreen.screens[0].backingScaleFactor
+blurry.size = NSSize(width: CGFloat(pixels.pixelsWide) / scale, height: CGFloat(pixels.pixelsHigh) / scale)
+
+let codesH: CGFloat = 260
+let W: CGFloat = 900, H: CGFloat = codesH + blurry.size.height
+let win = NSWindow(contentRect: NSRect(x: 40, y: 100, width: W, height: H), styleMask: [.titled], backing: .buffered, defer: false)
 win.title = "Screen Code test"
 let view = NSView(frame: NSRect(x: 0, y: 0, width: W, height: H))
 view.wantsLayer = true; view.layer!.backgroundColor = NSColor.white.cgColor
@@ -37,6 +44,9 @@ for (text, img) in codes {
     spots.append((text, CGPoint(x: x + img.size.width / 2, y: 70 + img.size.height / 2)))
     x += img.size.width + 40
 }
+let photo = NSImageView(frame: NSRect(origin: CGPoint(x: 30, y: codesH), size: blurry.size))
+photo.image = blurry; photo.imageScaling = .scaleNone; view.addSubview(photo)
+let blurrySpot = CGPoint(x: photo.frame.midX, y: photo.frame.midY)
 let screenH = NSScreen.screens[0].frame.height
 func global(_ p: CGPoint) -> CGPoint {
     let r = win.convertPoint(toScreen: p); return CGPoint(x: r.x, y: screenH - r.y)
@@ -52,6 +62,16 @@ func click(_ p: CGPoint) {
     CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap); usleep(60000)
     for t in [CGEventType.leftMouseDown, .leftMouseUp] {
         CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap); usleep(40000)
+    }
+}
+func drag(_ a: CGPoint, _ b: CGPoint) {
+    let steps = 10
+    for step in 0...steps {
+        let part = CGFloat(step) / CGFloat(steps)
+        let p = CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part)
+        for t in step == 0 ? [CGEventType.mouseMoved, .leftMouseDown] : step == steps ? [.leftMouseDragged, .leftMouseUp] : [.leftMouseDragged] {
+            CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap); usleep(30000)
+        }
     }
 }
 func shot(_ name: String) {
@@ -90,10 +110,27 @@ for (i, (text, p)) in spots.enumerated() {
     if i == 0 { shot("2-copied") }
     check(!overlayUp(), "overlay closed"); check(front() == me, "focus returned to \(front())")
 }
+/// Opens the overlay, does something, and checks what ends up on the clipboard.
+func expect(_ text: String, _ what: String, _ act: () -> Void) {
+    pb.clearContents()
+    key(8, [.maskControl, .maskAlternate]); wait(0.7)
+    act()
+    var t = 0.0; while pb.string(forType: .string) == nil && t < 6 { wait(0.02); t += 0.02 }
+    check(pb.string(forType: .string) == text, "\(what) -> '\(pb.string(forType: .string) ?? "nothing")' in \(Int(t * 1000)) ms")
+    wait(0.35)
+    check(!overlayUp(), "overlay closed")
+}
+let empty = CGPoint(x: W - 20, y: 20)
+expect("LOOK-CLOSER-1", "clicked a blurry code") { click(global(blurrySpot)) }
+expect(spots[2].0, "drew a box") {
+    let (p, half) = (spots[2].1, codes[2].1.size.width / 2 + 12)
+    drag(global(CGPoint(x: p.x - half, y: p.y + half)), global(CGPoint(x: p.x + half, y: p.y - half)))
+}
+expect(spots[0].0, "clicked elsewhere while still looking") { click(global(empty)); wait(0.3); click(global(spots[0].1)) }
 // A miss keeps the overlay; Esc closes it and leaves the clipboard alone.
 pb.clearContents(); pb.setString("untouched", forType: .string)
 key(8, [.maskControl, .maskAlternate]); wait(0.7)
-click(global(CGPoint(x: W - 20, y: 20))); wait(0.8); shot("3-miss")
+click(global(empty)); wait(0.8); shot("3-miss")
 check(overlayUp(), "a miss keeps the overlay open")
 key(53, []); wait(0.5)
 check(!overlayUp(), "Esc closes the overlay"); check(pb.string(forType: .string) == "untouched", "clipboard untouched after Esc")

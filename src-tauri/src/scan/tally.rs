@@ -6,6 +6,7 @@
 //! do not, so for those several views have to agree.
 
 use super::printed::{fits, Part, Printed};
+use super::second::{Opinion, Trust};
 use super::{Code, Point, Source};
 
 /// Votes needed, and how many times more than the next best, to stop looking.
@@ -19,7 +20,7 @@ pub struct Tally {
     click: Point,
     /// The best reading that needs no second opinion.
     certain: Option<Code>,
-    /// As above, but from Apple's reader. Only used if ours finds nothing, so
+    /// As above, but from another reader. Only used if ours finds nothing, so
     /// that a code gives the same text on a Mac and on Windows.
     spare: Option<Code>,
     votes: Vec<(Code, u32)>,
@@ -27,11 +28,13 @@ pub struct Tally {
     parts: Vec<Part>,
     /// Printed text that nothing proves right.
     texts: Vec<Code>,
+    /// What the second reader made of barcodes, each once.
+    opinions: Vec<String>,
 }
 
 impl Tally {
     pub fn new(click: Point) -> Self {
-        Self { click, certain: None, spare: None, votes: Vec::new(), parts: Vec::new(), texts: Vec::new() }
+        Self { click, certain: None, spare: None, votes: Vec::new(), parts: Vec::new(), texts: Vec::new(), opinions: Vec::new() }
     }
 
     /// Adds what one view read. Only codes at the click count.
@@ -48,6 +51,21 @@ impl Tally {
         let (certain, bars) = self.split(codes);
         nearer(&mut self.spare, certain, self.click);
         self.vote(bars, ENOUGH.0);
+    }
+
+    /// Adds what the second reader found. As with Apple's, our own reading of a
+    /// 2D code goes first. Saying the same about a barcode again adds nothing,
+    /// as it is the same reader looking at the same bars.
+    pub fn add_opinions(&mut self, opinions: Vec<Opinion>) {
+        for (trust, weight) in [(Trust::Full, ENOUGH.0), (Trust::Half, ENOUGH.0 - 1), (Trust::Little, 1)] {
+            let codes = opinions.iter().filter(|opinion| opinion.trust == trust).map(|opinion| opinion.code.clone());
+            let (certain, bars) = self.split(codes.collect());
+            nearer(&mut self.spare, certain, self.click);
+            if let Some(code) = bars.filter(|code| !self.opinions.contains(&code.text)) {
+                self.opinions.push(code.text.clone());
+                self.vote(Some(code), weight);
+            }
+        }
     }
 
     /// Adds what the text by the barcode says. A complete number has proved
@@ -113,7 +131,16 @@ impl Tally {
     }
 
     fn winner(&self, (least, times): (u32, u32)) -> Option<&Code> {
+        // Part of a barcode cut in two can pass for a shorter one. When more of
+        // it was read elsewhere, that is what it says too.
+        let is_part = |code: &Code, of: &Code| {
+            code.format == of.format && code.text.len() < of.text.len() && has_no_check(&code.format) && of.text.contains(&code.text)
+        };
         let votes = |(code, votes): &(Code, u32)| {
+            if self.votes.iter().any(|(longer, _)| is_part(code, longer)) {
+                return 0;
+            }
+            let votes = votes + self.votes.iter().filter(|(part, _)| is_part(part, code)).map(|part| part.1).sum::<u32>();
             let confirmed = self.parts.iter().any(|part| fits(&code.text, &part.digits))
                 || self.texts.iter().any(|text| same_text(&code.text, &text.text));
             votes + if confirmed { PART } else { 0 }
@@ -122,6 +149,11 @@ impl Tally {
         let next = self.votes.iter().filter(|other| other.0.text != best.0.text).map(votes).max();
         (votes(best) >= least && votes(best) >= times * next.unwrap_or(0)).then_some(&best.0)
     }
+}
+
+/// Formats in which nothing shows that a piece is missing.
+fn has_no_check(format: &str) -> bool {
+    ["ITF", "Code 39", "Codabar"].contains(&format)
 }
 
 /// Spaces are often printed only to make a number easier to read.
@@ -141,6 +173,32 @@ mod tests {
     use super::*;
 
     const CLICK: Point = Point { x: 50.0, y: 50.0 };
+
+    #[test]
+    fn part_of_a_barcode_counts_for_the_whole_of_it() {
+        let mut tally = Tally::new(CLICK);
+        for _ in 0..6 {
+            tally.add(vec![code("ITF", "79310690", 0.0)]);
+        }
+        let whole = Opinion { code: code("ITF", "32594079310690", 0.0), trust: Trust::Half };
+        tally.add_opinions(vec![whole]);
+        assert_eq!(tally.answer().unwrap().text, "32594079310690");
+    }
+
+    #[test]
+    fn the_second_reader_cannot_agree_with_itself() {
+        let opinion = |trust| vec![Opinion { code: code("ITF", "16497304617101", 0.0), trust }];
+        let mut tally = Tally::new(CLICK);
+        for _ in 0..3 {
+            tally.add_opinions(opinion(Trust::Half));
+        }
+        assert_eq!(tally.answer(), None);
+        tally.add(vec![code("ITF", "16497304617101", 0.0)]);
+        assert!(tally.answer().is_some());
+        let mut tally = Tally::new(CLICK);
+        tally.add_opinions(opinion(Trust::Full));
+        assert!(tally.answer().is_some());
+    }
 
     fn code(format: &str, text: &str, left: f32) -> Code {
         let p = |x, y| Point { x, y };

@@ -5,6 +5,7 @@
 
 use image::{imageops, GrayImage, RgbaImage};
 
+use super::locate::Frame;
 use super::Point;
 
 #[derive(Clone)]
@@ -63,10 +64,13 @@ impl Sheet {
 
     /// Keeps only the part within `reach` pixels of the click.
     pub fn closer(&self, reach: u32) -> Self {
-        let left = (self.focus.x as u32).saturating_sub(reach);
-        let top = (self.focus.y as u32).saturating_sub(reach);
-        let right = (self.focus.x as u32 + reach).min(self.gray.width());
-        let bottom = (self.focus.y as u32 + reach).min(self.gray.height());
+        let (x, y) = (self.focus.x as u32, self.focus.y as u32);
+        self.part(x.saturating_sub(reach), y.saturating_sub(reach), x + reach, y + reach)
+    }
+
+    /// Keeps only what lies between these edges.
+    fn part(&self, left: u32, top: u32, right: u32, bottom: u32) -> Self {
+        let (right, bottom) = (right.min(self.gray.width()), bottom.min(self.gray.height()));
         let corner = self.on_screen(Point { x: left as f32, y: top as f32 });
         let mut to_screen = self.to_screen;
         (to_screen[2], to_screen[5]) = (corner.x, corner.y);
@@ -75,6 +79,40 @@ impl Sheet {
             focus: Point { x: self.focus.x - left as f32, y: self.focus.y - top as f32 },
             to_screen,
         }
+    }
+
+    /// What is inside the frame, turned straight and resized.
+    pub fn cut_out(&self, frame: &Frame, scale: f32) -> Self {
+        // Pixels are averaged when making something smaller; picking some of
+        // them would lose the others.
+        if scale < 1.0 {
+            let corners = frame.corners();
+            let ends = |pick: fn(&Point) -> f32, length: u32| {
+                let ends = corners.iter().map(pick).fold((f32::MAX, f32::MIN), |(low, high), v| (low.min(v), high.max(v)));
+                let low = (ends.0.max(0.0) as u32).min(length - 1);
+                (low, (ends.1.max(0.0) as u32 + 2).clamp(low + 1, length))
+            };
+            let ((left, right), (top, bottom)) = (ends(|p| p.x, self.gray.width()), ends(|p| p.y, self.gray.height()));
+            let part = self.part(left, top, right, bottom).resized(scale, scale);
+            let middle = part.on_sheet(self.on_screen(frame.middle));
+            let frame = Frame { middle, half: (frame.half.0 * scale, frame.half.1 * scale), ..*frame };
+            return part.cut_out(&frame, 1.0);
+        }
+        let size = |half: f32| ((half * 2.0 * scale) as u32).max(1);
+        let from = |x: f32, y: f32| frame.at(x / scale - frame.half.0, y / scale - frame.half.1);
+        let (width, height) = (self.gray.width() as usize, self.gray.height() as usize);
+        let gray = GrayImage::from_fn(size(frame.half.0), size(frame.half.1), |x, y| {
+            let p = from(x as f32 + 0.5, y as f32 + 0.5);
+            let (x, y) = (p.x - 0.5, p.y - 0.5);
+            let inside = x >= 0.0 && y >= 0.0 && x < width as f32 - 1.0 && y < height as f32 - 1.0;
+            image::Luma([if inside { between(self.gray.as_raw(), width, x, y) } else { 128 }])
+        });
+        let [corner, right, below] = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)].map(|(x, y)| self.on_screen(from(x, y)));
+        let to_screen =
+            [right.x - corner.x, below.x - corner.x, corner.x, right.y - corner.y, below.y - corner.y, corner.y];
+        let click = self.on_screen(self.focus);
+        let cut = Self { gray, focus: click, to_screen };
+        Self { focus: cut.on_sheet(click), ..cut }
     }
 
     /// Resizes; different amounts across and down undo a view from the side.
@@ -295,7 +333,7 @@ fn to_floats(gray: &GrayImage) -> Vec<f32> {
 }
 
 /// The brightness at a position that falls between four pixels.
-fn between(source: &[u8], width: usize, x: f32, y: f32) -> u8 {
+pub fn between(source: &[u8], width: usize, x: f32, y: f32) -> u8 {
     let (a, b) = (x.fract(), y.fract());
     let i = y as usize * width + x as usize;
     let top = source[i] as f32 * (1.0 - a) + source[i + 1] as f32 * a;
@@ -305,7 +343,7 @@ fn between(source: &[u8], width: usize, x: f32, y: f32) -> u8 {
 
 /// The average of the square around each pixel. Takes the same time whatever
 /// the radius, by sliding a running sum along each row and then each column.
-fn blur(source: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
+pub fn blur(source: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
     let count = (2 * radius + 1) as f32;
     let mut across = Vec::with_capacity(source.len());
     for row in source.chunks_exact(width) {
