@@ -339,6 +339,8 @@ fn printed_text_without_a_check_digit_is_marked_as_such() {
     prepare();
     let read = |mut label: GrayImage| {
         replace_bars(&mut label);
+        // As in a photo. Windows reads no text next to stripes this sharp.
+        ruin_bars(&mut label, 3.5);
         let mut s = screen();
         let (x, y) = paste(&mut s, &label, 300, 200);
         read_at(&s, x, y)
