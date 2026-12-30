@@ -47,7 +47,9 @@ When the bars cannot be read, Screen Code reads the number printed below them, u
 
 QR codes on bottles and crumpled paper are bent back into shape by trying many slight bends until the code's own error correction says it is right.
 
-On 569 difficult photos that were not used to tune it, shown at the size a photo viewer would use, it read 92% on a Mac and 87% on Windows, which gets less help from its system. Most of those readings (456 of the 524 on a Mac) could be compared with a known answer or with what Apple's reader sees in the full-size photo, and all of them were right. The photos came from public test collections, including [BoofCV's](https://boofcv.org/index.php?title=Performance:QrCode), and are not part of this repository.
+On 569 difficult photos that were not used to tune it, shown at the size a photo viewer would use, version 0.2.0 read 97% on a Mac. Most of those readings (471 of 555) could be compared with a known answer or with what Apple's reader sees in the full-size photo, and all of them were right. Windows gets less help from its system: version 0.1.0 read 87% there, against 92% on a Mac, and 0.2.0 has not been measured there yet. The photos came from public test collections, including [BoofCV's](https://boofcv.org/index.php?title=Performance:QrCode), and are not part of this repository.
+
+If a reflection covers part of the bars, compare the copied number with the printed one: that is where a wrong number is most likely.
 
 If a code is not read, drag a box around it. If that does not help, zoom in on the photo so the code is larger, keep all of it on the screen, and try again. That helps most with dark photos and small codes.
 
@@ -81,9 +83,7 @@ npm run build   # make the app and installer
 
 ## Thanks
 
-The licenses of the code readers are in [`licenses/`](licenses).
-
-Codes are read by [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) (Apache 2.0), with [tapirscan](https://github.com/kleinicke/tapirscan) by Florian Nick (MIT) for the difficult ones, and Apple's Vision framework as another reader on a Mac. The app is built with [Tauri](https://tauri.app).
+Codes are read by [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) (Apache 2.0), with [tapirscan](https://github.com/kleinicke/tapirscan) by Florian Nick (MIT) for the difficult ones, and Apple's Vision framework as another reader on a Mac. The app is built with [Tauri](https://tauri.app). The licenses of the code readers are in [`licenses/`](licenses).
 
 ## License
 
